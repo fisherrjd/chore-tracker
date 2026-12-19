@@ -116,10 +116,17 @@ def get_schedule(config: AppConfig, days: int = 14) -> list[dict]:
 
 
 def todays_rooms(config: AppConfig) -> dict[str, list[str]]:
-    """Rooms per member for today: the saved full clean if active, else the rotation."""
+    """Rooms per member for today: full clean if active, else one-day swap if active, else rotation."""
     members = [m.name for m in config.members]
+    room_names = [r.name for r in config.rooms]
     if config.full_clean_active:
         return resolve_full_clean(config.full_clean.assignments, config.rooms, members)
     idx = get_day_index(config.start_date, config.today)
-    assignments = get_assignment(idx, [r.name for r in config.rooms], members)
+    assignments = get_assignment(idx, room_names, members)
+    if config.swap_active:
+        valid_rooms = set(room_names)
+        for member in members:
+            overridden = config.swap.assignments.get(member)
+            if overridden and overridden in valid_rooms:
+                assignments[member] = overridden
     return {m: [room] for m, room in assignments.items()}

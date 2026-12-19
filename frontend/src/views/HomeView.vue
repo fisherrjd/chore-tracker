@@ -14,11 +14,12 @@ import {
   TableHeader,
   TableRow,
 } from '@fisherrjd/ui/table'
-import { SendIcon, SparklesIcon } from '@lucide/vue'
+import { ArrowLeftRightIcon, SendIcon, SparklesIcon } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
+import { useLiveReload } from '@/lib/events'
 import type { HomeData } from '@/types'
 
 const data = ref<HomeData | null>(null)
@@ -26,6 +27,7 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 const sending = ref(false)
 const fullBusy = ref(false)
+const swapBusy = ref(false)
 
 async function load() {
   loading.value = true
@@ -84,6 +86,34 @@ async function stopFullClean() {
   }
 }
 
+async function swapToday() {
+  if (swapBusy.value) return
+  swapBusy.value = true
+  try {
+    await api.swapToday()
+    toast.success("Swapped today's rooms")
+    await load()
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : 'Failed to swap rooms')
+  } finally {
+    swapBusy.value = false
+  }
+}
+
+async function undoSwap() {
+  if (swapBusy.value) return
+  swapBusy.value = true
+  try {
+    await api.undoSwapToday()
+    toast.success('Restored normal rotation for today')
+    await load()
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : 'Failed to undo swap')
+  } finally {
+    swapBusy.value = false
+  }
+}
+
 function formatDate(iso: string) {
   return new Date(`${iso}T00:00:00`).toLocaleDateString('en-US', {
     weekday: 'short',
@@ -105,11 +135,12 @@ function pluralizeRooms(count: number) {
 const people = computed(() => Object.keys(data.value?.schedule[0]?.assignments ?? {}))
 const joinedPeople = computed(() => formatList(people.value))
 
-// today's rooms per person: the full-clean split when active, else the rotation
+// today's rooms per person: full-clean split when active, else swapped/rotation assignments
 const todayRooms = computed<Record<string, string[]>>(() => {
   if (data.value?.full_clean) return data.value.full_clean_rooms
+  const source = data.value?.today_assignments ?? data.value?.schedule[0]?.assignments ?? {}
   const out: Record<string, string[]> = {}
-  for (const [person, room] of Object.entries(data.value?.schedule[0]?.assignments ?? {})) {
+  for (const [person, room] of Object.entries(source)) {
     out[person] = room ? [room] : []
   }
   return out
@@ -121,9 +152,14 @@ const description = computed(() => {
   const times = data.value.notify_times.length
     ? ` · notifications at ${data.value.notify_times.join(', ')}`
     : ''
-  return `${date}${times}`
+  const streak =
+    data.value.streak && data.value.streak > 0
+      ? ` · ${data.value.streak}-day streak`
+      : ''
+  return `${date}${times}${streak}`
 })
 
+useLiveReload(['config.changed', 'checklist.changed'], () => load())
 onMounted(load)
 </script>
 
@@ -131,6 +167,24 @@ onMounted(load)
   <div class="space-y-6">
     <PageHeader title="Today" :description="description">
       <template #actions>
+        <Button
+          v-if="!data?.full_clean && people.length >= 2 && !data?.swapped"
+          variant="outline"
+          :disabled="swapBusy || loading"
+          @click="swapToday"
+        >
+          <ArrowLeftRightIcon />
+          Swap today's rooms
+        </Button>
+        <Button
+          v-else-if="!data?.full_clean && data?.swapped"
+          variant="outline"
+          :disabled="swapBusy || loading"
+          @click="undoSwap"
+        >
+          <ArrowLeftRightIcon />
+          Undo swap
+        </Button>
         <ConfirmDialog
           v-if="!data?.full_clean"
           title="Start a full house clean?"
@@ -177,6 +231,18 @@ onMounted(load)
     </EmptyState>
 
     <template v-else-if="data">
+      <Card v-if="data.swapped && !data.full_clean" class="rise-in border-primary/40 bg-primary/10 py-4">
+        <CardContent class="flex flex-wrap items-center justify-between gap-3 px-5">
+          <div>
+            <CardTitle>Rooms swapped for today</CardTitle>
+            <p class="text-sm text-muted-foreground">
+              Today's swap resets automatically tomorrow.
+            </p>
+          </div>
+          <Button variant="outline" :disabled="swapBusy" @click="undoSwap">Undo swap</Button>
+        </CardContent>
+      </Card>
+
       <Card v-if="data.full_clean" class="rise-in border-warning/40 bg-warning/10 py-4">
         <CardContent class="flex flex-wrap items-center justify-between gap-3 px-5">
           <div>
