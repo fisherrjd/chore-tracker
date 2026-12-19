@@ -77,13 +77,14 @@ async def notify_today(config: AppConfig, *, trigger: str = "manual") -> dict[st
                 for n in room_names
                 if n in room_map
             )
+            count = len(room_names)
             results[name] = await send_notification(
                 member,
                 ", ".join(room_names),
                 [],
                 config.ntfy_base_url,
                 config.dashboard_url,
-                title=f"Full house clean: {len(room_names)} rooms",
+                title=f"Full house clean: {count} room{'' if count == 1 else 's'}",
                 body=body,
             )
         else:

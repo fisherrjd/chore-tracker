@@ -9,8 +9,11 @@ function toJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob | null
   return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
 }
 
-/** Downscale/re-encode a big photo; small ones come back untouched. */
+/** Downscale/re-encode a big photo; small ones and GIFs under the limit pass through untouched. */
 export async function shrinkPhoto(file: File): Promise<File | Blob> {
+  if ((file.type === 'image/gif' || /\.gif$/i.test(file.name)) && file.size <= MAX_PHOTO_BYTES) {
+    return file
+  }
   try {
     const bitmap = await createImageBitmap(file)
     const longest = Math.max(bitmap.width, bitmap.height)

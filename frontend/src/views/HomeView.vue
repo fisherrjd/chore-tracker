@@ -4,7 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@fish
 import { ProgressMeter } from '@fisherrjd/ui/dashboard'
 import { PageHeader } from '@fisherrjd/ui/layout'
 import { Skeleton } from '@fisherrjd/ui/skeleton'
-import { ConfirmDialog, EmptyState } from '@fisherrjd/ui/states'
+import { ConfirmDialog, EmptyState, ErrorState } from '@fisherrjd/ui/states'
 import { swatch } from '@fisherrjd/ui/theme'
 import {
   Table,
@@ -23,13 +23,17 @@ import type { HomeData } from '@/types'
 
 const data = ref<HomeData | null>(null)
 const loading = ref(true)
+const loadError = ref<string | null>(null)
 const sending = ref(false)
 const fullBusy = ref(false)
 
 async function load() {
+  loading.value = true
+  loadError.value = null
   try {
     data.value = await api.home()
-  } catch {
+  } catch (e) {
+    loadError.value = e instanceof Error ? e.message : 'Failed to load schedule'
     toast.error('Failed to load schedule')
   } finally {
     loading.value = false
@@ -88,7 +92,18 @@ function formatDate(iso: string) {
   })
 }
 
+function formatList(items: string[]) {
+  if (items.length <= 1) return items[0] ?? ''
+  if (items.length === 2) return `${items[0]} and ${items[1]}`
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`
+}
+
+function pluralizeRooms(count: number) {
+  return `${count} room${count === 1 ? '' : 's'}`
+}
+
 const people = computed(() => Object.keys(data.value?.schedule[0]?.assignments ?? {}))
+const joinedPeople = computed(() => formatList(people.value))
 
 // today's rooms per person: the full-clean split when active, else the rotation
 const todayRooms = computed<Record<string, string[]>>(() => {
@@ -119,7 +134,7 @@ onMounted(load)
         <ConfirmDialog
           v-if="!data?.full_clean"
           title="Start a full house clean?"
-          :description="`Every room is split between ${people.join(' and ')} for today, and everyone gets a notification. Tomorrow the normal rotation is back.`"
+          :description="`Every room is split between ${joinedPeople} for today, and everyone gets a notification. Tomorrow the normal rotation is back.`"
           confirm-label="Start full clean"
           @confirm="startFullClean"
         >
@@ -139,8 +154,18 @@ onMounted(load)
       <Skeleton v-for="i in 3" :key="i" class="h-32" />
     </div>
 
+    <ErrorState
+      v-else-if="loadError"
+      title="Couldn't load schedule"
+      :description="loadError"
+    >
+      <template #action>
+        <Button variant="outline" size="sm" @click="load">Retry</Button>
+      </template>
+    </ErrorState>
+
     <EmptyState
-      v-else-if="!data?.schedule.length"
+      v-else-if="!people.length"
       title="No schedule yet"
       description="Add rooms and members, and the rotation builds itself."
     >
@@ -151,7 +176,7 @@ onMounted(load)
       </template>
     </EmptyState>
 
-    <template v-else>
+    <template v-else-if="data">
       <Card v-if="data.full_clean" class="rise-in border-warning/40 bg-warning/10 py-4">
         <CardContent class="flex flex-wrap items-center justify-between gap-3 px-5">
           <div>
@@ -168,7 +193,7 @@ onMounted(load)
         <RouterLink
           v-for="(rooms, person, i) in todayRooms"
           :key="person"
-          :to="`/checklist/${person}`"
+          :to="`/checklist/${encodeURIComponent(person)}`"
           class="rise-in block h-full"
           :style="{ animationDelay: `${i * 60}ms` }"
         >
@@ -184,7 +209,7 @@ onMounted(load)
               <div class="min-w-0">
                 <CardTitle class="truncate text-xl">{{ person }}</CardTitle>
                 <p class="truncate font-semibold opacity-85">
-                  {{ data.full_clean ? `${rooms.length} rooms` : rooms[0] }}
+                  {{ data.full_clean ? pluralizeRooms(rooms.length) : rooms[0] }}
                 </p>
               </div>
             </div>

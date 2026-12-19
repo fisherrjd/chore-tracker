@@ -5,7 +5,7 @@ import { Input } from '@fisherrjd/ui/input'
 import { PageHeader } from '@fisherrjd/ui/layout'
 import { Separator } from '@fisherrjd/ui/separator'
 import { Skeleton } from '@fisherrjd/ui/skeleton'
-import { ConfirmDialog, EmptyState } from '@fisherrjd/ui/states'
+import { ConfirmDialog, EmptyState, ErrorState } from '@fisherrjd/ui/states'
 import { PlusIcon, XIcon } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
@@ -14,14 +14,18 @@ import type { Room } from '@/types'
 
 const rooms = ref<Room[]>([])
 const loading = ref(true)
+const loadError = ref<string | null>(null)
 const newRoom = ref('')
 const adding = ref(false)
 const newTaskFor = ref<Record<string, string>>({})
 
 async function load() {
+  loading.value = true
+  loadError.value = null
   try {
     rooms.value = await api.rooms()
-  } catch {
+  } catch (e) {
+    loadError.value = e instanceof Error ? e.message : 'Failed to load rooms'
     toast.error('Failed to load rooms')
   } finally {
     loading.value = false
@@ -96,6 +100,16 @@ onMounted(load)
       <Skeleton v-for="i in 2" :key="i" class="h-48" />
     </div>
 
+    <ErrorState
+      v-else-if="loadError"
+      title="Couldn't load rooms"
+      :description="loadError"
+    >
+      <template #action>
+        <Button variant="outline" size="sm" @click="load">Retry</Button>
+      </template>
+    </ErrorState>
+
     <EmptyState
       v-else-if="!rooms.length"
       title="No rooms yet"
@@ -132,11 +146,12 @@ onMounted(load)
             >
               <span>{{ task }}</span>
               <button
-                class="text-muted-foreground/50 transition-colors hover:text-destructive"
+                type="button"
+                class="flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-destructive"
                 :aria-label="`Remove ${task}`"
                 @click="deleteTask(room.name, task)"
               >
-                <XIcon class="size-3.5" />
+                <XIcon class="size-4" />
               </button>
             </div>
           </div>

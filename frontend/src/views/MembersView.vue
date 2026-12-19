@@ -5,7 +5,7 @@ import { UserAvatar } from '@fisherrjd/ui/dashboard'
 import { Input } from '@fisherrjd/ui/input'
 import { PageHeader } from '@fisherrjd/ui/layout'
 import { Skeleton } from '@fisherrjd/ui/skeleton'
-import { ConfirmDialog, EmptyState } from '@fisherrjd/ui/states'
+import { ConfirmDialog, EmptyState, ErrorState } from '@fisherrjd/ui/states'
 import { ExternalLinkIcon, PlusIcon } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
@@ -15,15 +15,19 @@ import type { Member } from '@/types'
 const members = ref<Member[]>([])
 const ntfyBase = ref('')
 const loading = ref(true)
+const loadError = ref<string | null>(null)
 const newName = ref('')
 const adding = ref(false)
 
 async function load() {
+  loading.value = true
+  loadError.value = null
   try {
     const data = await api.members()
     members.value = data.members
     ntfyBase.value = data.ntfy_base_url
-  } catch {
+  } catch (e) {
+    loadError.value = e instanceof Error ? e.message : 'Failed to load members'
     toast.error('Failed to load members')
   } finally {
     loading.value = false
@@ -77,6 +81,16 @@ onMounted(load)
     <div v-if="loading" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <Skeleton v-for="i in 3" :key="i" class="h-32" />
     </div>
+
+    <ErrorState
+      v-else-if="loadError"
+      title="Couldn't load members"
+      :description="loadError"
+    >
+      <template #action>
+        <Button variant="outline" size="sm" @click="load">Retry</Button>
+      </template>
+    </ErrorState>
 
     <EmptyState
       v-else-if="!members.length"

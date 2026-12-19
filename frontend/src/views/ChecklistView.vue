@@ -5,8 +5,7 @@ import { PageHeader } from '@fisherrjd/ui/layout'
 import { Skeleton } from '@fisherrjd/ui/skeleton'
 import { ErrorState } from '@fisherrjd/ui/states'
 import { ArrowLeftIcon } from '@lucide/vue'
-import { useDebounceFn } from '@vueuse/core'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
 import Checklist from '@/components/project/Checklist.vue'
@@ -15,11 +14,13 @@ import { api, ApiError } from '@/lib/api'
 import type { ChecklistData, ChecklistRoom } from '@/types'
 
 const route = useRoute()
-const member = route.params.member as string
+const member = computed(() => String(route.params.member ?? ''))
 
 const data = ref<ChecklistData | null>(null)
 const done = ref<Record<string, string[]>>({})
 const notFound = ref(false)
+const loadError = ref<string | null>(null)
+const loading = ref(true)
 const saveState = ref<'saved' | 'saving' | 'error'>('saved')
 
 function doneByRoom(rooms: ChecklistRoom[]) {
@@ -28,24 +29,38 @@ function doneByRoom(rooms: ChecklistRoom[]) {
 
 // suppress the save watcher while load() seeds `done`
 let seeding = false
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+let pendingPayload: { member: string; rooms: Record<string, string[]> } | null = null
 
-async function load() {
+async function load(targetMember = member.value) {
+  loading.value = true
+  notFound.value = false
+  loadError.value = null
+  data.value = null
   try {
-    const result = await api.checklist(member)
+    const result = await api.checklist(targetMember)
+    if (member.value !== targetMember) return
     data.value = result
     seeding = true
     done.value = doneByRoom(result.rooms)
     await nextTick()
     seeding = false
   } catch (e) {
+    if (member.value !== targetMember) return
     if (e instanceof ApiError && e.status === 404) notFound.value = true
-    else toast.error('Failed to load checklist')
+    else {
+      loadError.value = e instanceof Error ? e.message : 'Failed to load checklist'
+      toast.error('Failed to load checklist')
+    }
+  } finally {
+    if (member.value === targetMember) loading.value = false
   }
 }
 
-const save = useDebounceFn(async () => {
+async function performSave(targetMember: string, roomsPayload: Record<string, string[]>) {
   try {
-    const res = await api.updateChecklistRooms(member, done.value)
+    const res = await api.updateChecklistRooms(targetMember, roomsPayload)
+    if (member.value !== targetMember) return
     saveState.value = 'saved'
     const shown = (data.value?.rooms ?? []).map((r) => r.name).join('\n')
     if (data.value && res.rooms.map((r) => r.name).join('\n') !== shown) {
@@ -64,19 +79,64 @@ const save = useDebounceFn(async () => {
       toast("Today's rooms changed")
     }
   } catch {
-    saveState.value = 'error'
+    if (member.value === targetMember) saveState.value = 'error'
   }
-}, 400)
+}
+
+function flushSave(useKeepalive = false) {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  const payload = pendingPayload
+  if (!payload) return
+  pendingPayload = null
+  if (useKeepalive) {
+    void fetch(`/api/checklist/${encodeURIComponent(payload.member)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rooms: payload.rooms }),
+      keepalive: true,
+    })
+    return
+  }
+  void performSave(payload.member, payload.rooms)
+}
+
+function scheduleSave() {
+  const snapshot: Record<string, string[]> = Object.fromEntries(
+    Object.entries(done.value).map(([room, tasks]) => [room, [...tasks]]),
+  )
+  pendingPayload = { member: member.value, rooms: snapshot }
+  if (saveTimer !== null) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    const payload = pendingPayload
+    pendingPayload = null
+    if (payload) void performSave(payload.member, payload.rooms)
+  }, 400)
+}
 
 watch(
   done,
   () => {
     if (seeding || !data.value) return
     saveState.value = 'saving'
-    void save()
+    scheduleSave()
   },
   { deep: true },
 )
+
+watch(member, (next, prev) => {
+  if (next === prev) return
+  flushSave()
+  saveState.value = 'saved'
+  void load(next)
+})
+
+function onPageHide() {
+  flushSave(true)
+}
 
 const items = (tasks: string[]) => tasks.map((t) => ({ id: t, label: t }))
 
@@ -88,7 +148,19 @@ const totals = computed(() => {
   }
 })
 
-onMounted(load)
+function pluralizeRooms(count: number) {
+  return `${count} room${count === 1 ? '' : 's'}`
+}
+
+onMounted(() => {
+  window.addEventListener('pagehide', onPageHide)
+  void load()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', onPageHide)
+  flushSave(true)
+})
 </script>
 
 <template>
@@ -113,7 +185,17 @@ onMounted(load)
       </template>
     </ErrorState>
 
-    <div v-else-if="!data" class="space-y-4">
+    <ErrorState
+      v-else-if="loadError"
+      title="Couldn't load checklist"
+      :description="loadError"
+    >
+      <template #action>
+        <Button variant="outline" size="sm" @click="load()">Retry</Button>
+      </template>
+    </ErrorState>
+
+    <div v-else-if="loading || !data" class="space-y-4">
       <Skeleton class="h-9 w-56" />
       <Skeleton class="h-48 w-full" />
     </div>
@@ -123,7 +205,7 @@ onMounted(load)
         :title="`${member}'s checklist`"
         :description="
           data.full_clean
-            ? `Full house clean · ${data.rooms.length} rooms`
+            ? `Full house clean · ${pluralizeRooms(data.rooms.length)}`
             : `Today's room: ${data.room_name ?? 'none assigned'}`
         "
       >
