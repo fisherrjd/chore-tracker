@@ -1,0 +1,19 @@
+[[test]]
+id = "c1"
+file = "tests/c1.spec.ts"
+covers = ["frontend/public/favicon.svg", "frontend/index.html", "chore_tracker/main.py"]
+
+[[test]]
+id = "c2"
+file = "tests/c2.spec.ts"
+covers = ["frontend/public/manifest.webmanifest", "frontend/public/icon-*.png", "frontend/scripts/make_icons.py", "frontend/index.html", "chore_tracker/main.py", "frontend/vite.config.ts"]
+
+[[test]]
+id = "c3"
+file = "tests/c3.spec.ts"
+covers = ["frontend/public/apple-touch-icon.png", "frontend/scripts/make_icons.py", "frontend/index.html", "chore_tracker/main.py"]
+
+[[test]]
+id = "c4"
+file = "tests/c4.spec.ts"
+covers = ["chore_tracker/main.py", "frontend/public/favicon.svg", "frontend/index.html"]
