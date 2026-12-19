@@ -207,7 +207,7 @@ def test_notify_today_full_clean_sends_grouped_message(fake_http):
     assert alice["headers"]["Title"] == "Full house clean: 2 rooms"
     assert alice["content"] == "Kitchen\n• Dishes\n• Sweep\n\nDen\n• Vacuum"
     assert alice["headers"]["Click"] == "https://chores.jade.rip/checklist/Alice"
-    assert calls["bob"]["headers"]["Title"] == "Full house clean: 1 rooms"
+    assert calls["bob"]["headers"]["Title"] == "Full house clean: 1 room"
     assert calls["bob"]["content"] == "Bath\n• Toilet"
 
 

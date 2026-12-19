@@ -4,6 +4,7 @@ from urllib.parse import quote
 
 import httpx2
 
+from .checks import get_done
 from .config import AppConfig, Member
 from .scheduler import get_day_index, todays_rooms
 
@@ -34,7 +35,12 @@ async def send_notification(
     }
     if dashboard_url:
         # Tapping the notification opens this member's checklist directly.
-        headers["Click"] = f"{dashboard_url.rstrip('/')}/checklist/{quote(member.name, safe='')}"
+        base = dashboard_url.rstrip("/")
+        encoded_member = quote(member.name, safe="")
+        headers["Click"] = f"{base}/checklist/{encoded_member}"
+        headers["Actions"] = (
+            f"http, Mark All Done, {base}/api/checklist/{encoded_member}/complete, method=POST"
+        )
     try:
         async with httpx2.AsyncClient(timeout=10) as client:
             resp = await client.post(url, content=f"{task_list}", headers=headers)
@@ -71,19 +77,35 @@ async def notify_today(config: AppConfig, *, trigger: str = "manual") -> dict[st
         member = member_map.get(name)
         if member is None or not room_names:
             continue
+        if trigger == "scheduled":
+            total_tasks = 0
+            done_tasks = 0
+            for n in room_names:
+                room = room_map.get(n)
+                if room:
+                    task_set = set(room.tasks)
+                    total_tasks += len(task_set)
+                    done_tasks += len(get_done(idx, n) & task_set)
+            if total_tasks > 0 and done_tasks >= total_tasks:
+                log.info(
+                    "notify.skipped_complete",
+                    extra={"member": name, "day_index": idx, "done": done_tasks},
+                )
+                continue
         if config.full_clean_active:
             body = "\n\n".join(
                 "\n".join([n, *(f"• {t}" for t in room_map[n].tasks)])
                 for n in room_names
                 if n in room_map
             )
+            count = len(room_names)
             results[name] = await send_notification(
                 member,
                 ", ".join(room_names),
                 [],
                 config.ntfy_base_url,
                 config.dashboard_url,
-                title=f"Full house clean: {len(room_names)} rooms",
+                title=f"Full house clean: {count} room{'' if count == 1 else 's'}",
                 body=body,
             )
         else:

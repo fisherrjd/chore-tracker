@@ -4,7 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@fish
 import { ProgressMeter } from '@fisherrjd/ui/dashboard'
 import { PageHeader } from '@fisherrjd/ui/layout'
 import { Skeleton } from '@fisherrjd/ui/skeleton'
-import { ConfirmDialog, EmptyState } from '@fisherrjd/ui/states'
+import { ConfirmDialog, EmptyState, ErrorState } from '@fisherrjd/ui/states'
 import { swatch } from '@fisherrjd/ui/theme'
 import {
   Table,
@@ -14,22 +14,28 @@ import {
   TableHeader,
   TableRow,
 } from '@fisherrjd/ui/table'
-import { SendIcon, SparklesIcon } from '@lucide/vue'
+import { ArrowLeftRightIcon, SendIcon, SparklesIcon } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
+import { useLiveReload } from '@/lib/events'
 import type { HomeData } from '@/types'
 
 const data = ref<HomeData | null>(null)
 const loading = ref(true)
+const loadError = ref<string | null>(null)
 const sending = ref(false)
 const fullBusy = ref(false)
+const swapBusy = ref(false)
 
 async function load() {
+  loading.value = true
+  loadError.value = null
   try {
     data.value = await api.home()
-  } catch {
+  } catch (e) {
+    loadError.value = e instanceof Error ? e.message : 'Failed to load schedule'
     toast.error('Failed to load schedule')
   } finally {
     loading.value = false
@@ -80,6 +86,34 @@ async function stopFullClean() {
   }
 }
 
+async function swapToday() {
+  if (swapBusy.value) return
+  swapBusy.value = true
+  try {
+    await api.swapToday()
+    toast.success("Swapped today's rooms")
+    await load()
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : 'Failed to swap rooms')
+  } finally {
+    swapBusy.value = false
+  }
+}
+
+async function undoSwap() {
+  if (swapBusy.value) return
+  swapBusy.value = true
+  try {
+    await api.undoSwapToday()
+    toast.success('Restored normal rotation for today')
+    await load()
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : 'Failed to undo swap')
+  } finally {
+    swapBusy.value = false
+  }
+}
+
 function formatDate(iso: string) {
   return new Date(`${iso}T00:00:00`).toLocaleDateString('en-US', {
     weekday: 'short',
@@ -88,13 +122,25 @@ function formatDate(iso: string) {
   })
 }
 
-const people = computed(() => Object.keys(data.value?.schedule[0]?.assignments ?? {}))
+function formatList(items: string[]) {
+  if (items.length <= 1) return items[0] ?? ''
+  if (items.length === 2) return `${items[0]} and ${items[1]}`
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`
+}
 
-// today's rooms per person: the full-clean split when active, else the rotation
+function pluralizeRooms(count: number) {
+  return `${count} room${count === 1 ? '' : 's'}`
+}
+
+const people = computed(() => Object.keys(data.value?.schedule[0]?.assignments ?? {}))
+const joinedPeople = computed(() => formatList(people.value))
+
+// today's rooms per person: full-clean split when active, else swapped/rotation assignments
 const todayRooms = computed<Record<string, string[]>>(() => {
   if (data.value?.full_clean) return data.value.full_clean_rooms
+  const source = data.value?.today_assignments ?? data.value?.schedule[0]?.assignments ?? {}
   const out: Record<string, string[]> = {}
-  for (const [person, room] of Object.entries(data.value?.schedule[0]?.assignments ?? {})) {
+  for (const [person, room] of Object.entries(source)) {
     out[person] = room ? [room] : []
   }
   return out
@@ -106,9 +152,14 @@ const description = computed(() => {
   const times = data.value.notify_times.length
     ? ` · notifications at ${data.value.notify_times.join(', ')}`
     : ''
-  return `${date}${times}`
+  const streak =
+    data.value.streak && data.value.streak > 0
+      ? ` · ${data.value.streak}-day streak`
+      : ''
+  return `${date}${times}${streak}`
 })
 
+useLiveReload(['config.changed', 'checklist.changed'], () => load())
 onMounted(load)
 </script>
 
@@ -116,10 +167,28 @@ onMounted(load)
   <div class="space-y-6">
     <PageHeader title="Today" :description="description">
       <template #actions>
+        <Button
+          v-if="!data?.full_clean && people.length >= 2 && !data?.swapped"
+          variant="outline"
+          :disabled="swapBusy || loading"
+          @click="swapToday"
+        >
+          <ArrowLeftRightIcon />
+          Swap today's rooms
+        </Button>
+        <Button
+          v-else-if="!data?.full_clean && data?.swapped"
+          variant="outline"
+          :disabled="swapBusy || loading"
+          @click="undoSwap"
+        >
+          <ArrowLeftRightIcon />
+          Undo swap
+        </Button>
         <ConfirmDialog
           v-if="!data?.full_clean"
           title="Start a full house clean?"
-          :description="`Every room is split between ${people.join(' and ')} for today, and everyone gets a notification. Tomorrow the normal rotation is back.`"
+          :description="`Every room is split between ${joinedPeople} for today, and everyone gets a notification. Tomorrow the normal rotation is back.`"
           confirm-label="Start full clean"
           @confirm="startFullClean"
         >
@@ -139,8 +208,18 @@ onMounted(load)
       <Skeleton v-for="i in 3" :key="i" class="h-32" />
     </div>
 
+    <ErrorState
+      v-else-if="loadError"
+      title="Couldn't load schedule"
+      :description="loadError"
+    >
+      <template #action>
+        <Button variant="outline" size="sm" @click="load">Retry</Button>
+      </template>
+    </ErrorState>
+
     <EmptyState
-      v-else-if="!data?.schedule.length"
+      v-else-if="!people.length"
       title="No schedule yet"
       description="Add rooms and members, and the rotation builds itself."
     >
@@ -151,7 +230,19 @@ onMounted(load)
       </template>
     </EmptyState>
 
-    <template v-else>
+    <template v-else-if="data">
+      <Card v-if="data.swapped && !data.full_clean" class="rise-in border-primary/40 bg-primary/10 py-4">
+        <CardContent class="flex flex-wrap items-center justify-between gap-3 px-5">
+          <div>
+            <CardTitle>Rooms swapped for today</CardTitle>
+            <p class="text-sm text-muted-foreground">
+              Today's swap resets automatically tomorrow.
+            </p>
+          </div>
+          <Button variant="outline" :disabled="swapBusy" @click="undoSwap">Undo swap</Button>
+        </CardContent>
+      </Card>
+
       <Card v-if="data.full_clean" class="rise-in border-warning/40 bg-warning/10 py-4">
         <CardContent class="flex flex-wrap items-center justify-between gap-3 px-5">
           <div>
@@ -168,7 +259,7 @@ onMounted(load)
         <RouterLink
           v-for="(rooms, person, i) in todayRooms"
           :key="person"
-          :to="`/checklist/${person}`"
+          :to="`/checklist/${encodeURIComponent(person)}`"
           class="rise-in block h-full"
           :style="{ animationDelay: `${i * 60}ms` }"
         >
@@ -184,7 +275,7 @@ onMounted(load)
               <div class="min-w-0">
                 <CardTitle class="truncate text-xl">{{ person }}</CardTitle>
                 <p class="truncate font-semibold opacity-85">
-                  {{ data.full_clean ? `${rooms.length} rooms` : rooms[0] }}
+                  {{ data.full_clean ? pluralizeRooms(rooms.length) : rooms[0] }}
                 </p>
               </div>
             </div>

@@ -8,8 +8,11 @@ import { ref } from 'vue'
 // removable-chip editor (tags, emails, times), generalized from
 // chore-tracker's notification-times UI. v-model is a string[];
 // duplicates are silently dropped.
+defineOptions({ inheritAttrs: false })
+
 withDefaults(
   defineProps<{
+    id?: string
     placeholder?: string
     /** native input type — "time" gives HH:MM chips with a picker */
     type?: string
@@ -45,7 +48,8 @@ function remove(v: string) {
       >
         {{ v }}
         <button
-          class="rounded-full p-0.5 transition-colors hover:text-destructive"
+          type="button"
+          class="rounded-full p-1 transition-colors hover:text-destructive"
           :aria-label="`Remove ${v}`"
           @click="remove(v)"
         >
@@ -55,6 +59,8 @@ function remove(v: string) {
     </div>
     <div class="flex gap-2">
       <Input
+        :id="id"
+        v-bind="$attrs"
         v-model="draft"
         :type="type"
         :placeholder="placeholder"
@@ -62,6 +68,7 @@ function remove(v: string) {
         @keydown.enter.prevent="add"
       />
       <Button
+        type="button"
         variant="secondary"
         size="icon"
         :disabled="!draft.trim()"

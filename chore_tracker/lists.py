@@ -22,12 +22,26 @@ class ListItem(BaseModel):
     image: str | None = None  # stored photo filename, not a path
 
 
+MAX_STAPLES = 50
+
+
 class ShoppingList(BaseModel):
     name: str
     items: list[ListItem] = []
+    staples: list[str] = []
 
     def find(self, item_name: str) -> ListItem | None:
         return next((i for i in self.items if i.name == item_name), None)
+
+    def remember_staple(self, item_name: str) -> None:
+        name = item_name.strip()
+        if not name:
+            return
+        if name in self.staples:
+            self.staples.remove(name)
+        self.staples.insert(0, name)
+        if len(self.staples) > MAX_STAPLES:
+            del self.staples[MAX_STAPLES:]
 
     @property
     def remaining(self) -> int:
@@ -59,6 +73,8 @@ def load_lists(path: Path) -> ShoppingLists:
 def save_lists(store: ShoppingLists, path: Path) -> None:
     data = store.model_dump(exclude_defaults=False)
     for sl in data["lists"]:
+        if not sl.get("staples"):
+            sl.pop("staples", None)  # keep lists.yaml clean when no staples yet
         for item in sl["items"]:
             if item["image"] is None:
                 del item["image"]  # keep lists.yaml free of empty photo keys

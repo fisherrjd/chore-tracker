@@ -5,25 +5,31 @@ import { UserAvatar } from '@fisherrjd/ui/dashboard'
 import { Input } from '@fisherrjd/ui/input'
 import { PageHeader } from '@fisherrjd/ui/layout'
 import { Skeleton } from '@fisherrjd/ui/skeleton'
-import { ConfirmDialog, EmptyState } from '@fisherrjd/ui/states'
-import { ExternalLinkIcon, PlusIcon } from '@lucide/vue'
+import { ConfirmDialog, EmptyState, ErrorState } from '@fisherrjd/ui/states'
+import { ExternalLinkIcon, PlusIcon, SendIcon } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
+import { useLiveReload } from '@/lib/events'
 import type { Member } from '@/types'
 
 const members = ref<Member[]>([])
 const ntfyBase = ref('')
 const loading = ref(true)
+const loadError = ref<string | null>(null)
 const newName = ref('')
 const adding = ref(false)
+const testing = ref<Record<string, boolean>>({})
 
 async function load() {
+  loading.value = true
+  loadError.value = null
   try {
     const data = await api.members()
     members.value = data.members
     ntfyBase.value = data.ntfy_base_url
-  } catch {
+  } catch (e) {
+    loadError.value = e instanceof Error ? e.message : 'Failed to load members'
     toast.error('Failed to load members')
   } finally {
     loading.value = false
@@ -56,6 +62,22 @@ async function deleteMember(name: string) {
   }
 }
 
+async function testNotify(name: string) {
+  if (testing.value[name]) return
+  testing.value[name] = true
+  try {
+    const res = await api.testNotifyMember(name)
+    if (res.disabled) toast.warning('Notifications are disabled (CHORE_NOTIFY=off)')
+    else if (res.sent) toast.success(`Test notification sent to ${name}`)
+    else toast.error(`Failed to notify ${name}`)
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : 'Failed to send test notification')
+  } finally {
+    delete testing.value[name]
+  }
+}
+
+useLiveReload(['config.changed'], () => load())
 onMounted(load)
 </script>
 
@@ -77,6 +99,16 @@ onMounted(load)
     <div v-if="loading" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <Skeleton v-for="i in 3" :key="i" class="h-32" />
     </div>
+
+    <ErrorState
+      v-else-if="loadError"
+      title="Couldn't load members"
+      :description="loadError"
+    >
+      <template #action>
+        <Button variant="outline" size="sm" @click="load">Retry</Button>
+      </template>
+    </ErrorState>
 
     <EmptyState
       v-else-if="!members.length"
@@ -106,7 +138,7 @@ onMounted(load)
             </ConfirmDialog>
           </div>
         </CardHeader>
-        <CardContent>
+        <CardContent class="flex items-center justify-between gap-2">
           <a
             :href="member.ntfy_url"
             target="_blank"
@@ -116,6 +148,16 @@ onMounted(load)
             {{ member.topic }}
             <ExternalLinkIcon class="size-3" />
           </a>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            :disabled="testing[member.name]"
+            @click="testNotify(member.name)"
+          >
+            <SendIcon class="size-3" />
+            {{ testing[member.name] ? 'Sending…' : 'Test' }}
+          </Button>
         </CardContent>
       </Card>
     </div>

@@ -94,11 +94,21 @@ jobs:
               data = json.loads(spec.read_text())
               data["info"]["version"] = nxt
               spec.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+          lock = pathlib.Path("uv.lock")
+          if lock.exists():
+              lock.write_text(
+                  re.sub(
+                      r'(name = "chore-tracker"\nversion = ")[^"]+(")',
+                      rf'\g<1>{nxt}\g<2>',
+                      lock.read_text(),
+                      count=1,
+                  )
+              )
           print(nxt)
           PY
           )
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add pyproject.toml openapi.json
+          git add pyproject.toml openapi.json uv.lock
           git commit -m "chore: release v${CURRENT}, bump to ${next} [skip ci]"
           git push origin HEAD:main
