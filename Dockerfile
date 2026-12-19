@@ -41,4 +41,4 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 EXPOSE 3030
 
-CMD ["python", "main.py"]
+CMD ["uvicorn", "chore_tracker.main:app", "--host", "0.0.0.0", "--port", "3030"]

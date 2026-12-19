@@ -1,13 +1,16 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote, urlparse
 
+import uvicorn
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from .checks import get_done, set_done
 from .config import AppConfig, FullClean, Member, Room, config_to_dict, load_config, save_config
@@ -34,6 +37,8 @@ ROOT_MEDIA_TYPES = {
 log = logging.getLogger(__name__)
 
 scheduler = AsyncIOScheduler()
+_config_lock = asyncio.Lock()
+_lists_lock = asyncio.Lock()
 
 
 async def _daily_notify() -> None:
@@ -54,6 +59,8 @@ def _reschedule(config: AppConfig) -> None:
             minute=m,
             timezone=config.tzinfo,
             id=f"daily_notify_{h:02d}{m:02d}",
+            misfire_grace_time=300,
+            coalesce=True,
         )
     log.info(
         "scheduler.jobs_scheduled",
@@ -76,6 +83,50 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Chore Tracker", lifespan=lifespan)
 
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _expected_hosts(request: Request) -> set[str]:
+    hosts: set[str] = set()
+    for header in ("x-forwarded-host", "host"):
+        val = request.headers.get(header)
+        if val:
+            first = val.split(",")[0].strip().lower()
+            if first:
+                hosts.add(first)
+    return hosts
+
+
+@app.middleware("http")
+async def csrf_protect(request: Request, call_next):
+    if request.method in _MUTATING_METHODS and request.url.path.startswith("/api/"):
+        sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+        expected = _expected_hosts(request)
+        origin = request.headers.get("origin")
+        referer = request.headers.get("referer")
+        if origin is not None:
+            origin_val = origin.strip().lower()
+            if origin_val == "null":
+                return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+            parsed = urlparse(origin_val)
+            if parsed.netloc and expected and parsed.netloc not in expected:
+                return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+        elif referer is not None:
+            parsed = urlparse(referer.strip().lower())
+            if parsed.netloc and expected and parsed.netloc not in expected:
+                return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+    return await call_next(request)
+
+
+def cli() -> None:
+    """Entry point for the ``chore-tracker`` console script."""
+    os.environ.setdefault("CHORE_BASE", str(Path.cwd()))
+    port = int(os.environ.get("CHORE_PORT", "3030"))
+    reload = os.getenv("CHORE_RELOAD") == "1"
+    uvicorn.run("chore_tracker.main:app", host="0.0.0.0", port=port, reload=reload)
+
 # Serve built frontend assets; absent during dev/tests — skip gracefully.
 if (DIST / "assets").exists():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
@@ -84,29 +135,29 @@ if (DIST / "assets").exists():
 # ── Request models ────────────────────────────────────────────────────────────
 
 class AddRoomReq(BaseModel):
-    name: str
+    name: str = Field(max_length=120)
 
 class AddTaskReq(BaseModel):
-    task: str
+    task: str = Field(max_length=200)
 
 class AddMemberReq(BaseModel):
-    name: str
+    name: str = Field(max_length=80)
 
 class AddNotifyTimeReq(BaseModel):
-    time: str
+    time: str = Field(max_length=16)
 
 class UpdateChecklistReq(BaseModel):
-    tasks: list[str] | None = None
+    tasks: list[str] | None = Field(default=None, max_length=200)
     rooms: dict[str, list[str]] | None = None
 
 class AddListReq(BaseModel):
-    name: str
+    name: str = Field(max_length=120)
 
 class AddListItemReq(BaseModel):
-    item: str
+    item: str = Field(max_length=200)
 
 class SetListItemReq(BaseModel):
-    item: str
+    item: str = Field(max_length=200)
     done: bool
 
 
@@ -136,8 +187,12 @@ def _save_notify_times(config: AppConfig, times: list[str]) -> AppConfig | None:
 
 
 def _member_json(m: Member, ntfy_base_url: str) -> dict:
-    topic = m.name.lower()
-    return {"name": m.name, "topic": topic, "ntfy_url": f"{ntfy_base_url.rstrip('/')}/{topic}"}
+    topic = m.topic
+    return {
+        "name": m.name,
+        "topic": topic,
+        "ntfy_url": f"{ntfy_base_url.rstrip('/')}/{quote(topic, safe='')}",
+    }
 
 
 def _list_json(sl: ShoppingList) -> dict:
@@ -204,54 +259,59 @@ async def api_rooms():
 
 @app.post("/api/rooms", status_code=201)
 async def api_add_room(req: AddRoomReq):
-    config = load_config(CONFIG_PATH)
-    name = req.name.strip()
-    if not name:
-        raise HTTPException(status_code=409, detail="Room name is empty")
-    if any(r.name == name for r in config.rooms):
-        raise HTTPException(status_code=409, detail=f"Room '{name}' already exists")
-    config.rooms.append(Room(name=name))
-    save_config(config, CONFIG_PATH)
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        name = req.name.strip()
+        if not name:
+            raise HTTPException(status_code=409, detail="Room name is empty")
+        if any(r.name == name for r in config.rooms):
+            raise HTTPException(status_code=409, detail=f"Room '{name}' already exists")
+        config.rooms.append(Room(name=name))
+        save_config(config, CONFIG_PATH)
     log.info("room.added", extra={"room": name})
     return {"name": name, "tasks": []}
 
 
 @app.delete("/api/rooms/{name}")
 async def api_delete_room(name: str):
-    config = load_config(CONFIG_PATH)
-    if not any(r.name == name for r in config.rooms):
-        raise HTTPException(status_code=404, detail=f"Room '{name}' not found")
-    config.rooms = [r for r in config.rooms if r.name != name]
-    save_config(config, CONFIG_PATH)
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        if not any(r.name == name for r in config.rooms):
+            raise HTTPException(status_code=404, detail=f"Room '{name}' not found")
+        config.rooms = [r for r in config.rooms if r.name != name]
+        save_config(config, CONFIG_PATH)
     log.info("room.deleted", extra={"room": name})
     return {"detail": f"Removed room '{name}'"}
 
 
 @app.post("/api/rooms/{room_name}/tasks", status_code=201)
 async def api_add_task(room_name: str, req: AddTaskReq):
-    config = load_config(CONFIG_PATH)
-    task = req.task.strip()
-    room = next((r for r in config.rooms if r.name == room_name), None)
-    if room is None:
-        raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
-    if not task:
-        raise HTTPException(status_code=409, detail="Task name is empty")
-    if task in room.tasks:
-        raise HTTPException(status_code=409, detail=f"Task '{task}' already exists in '{room_name}'")
-    room.tasks.append(task)
-    save_config(config, CONFIG_PATH)
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        task = req.task.strip()
+        room = next((r for r in config.rooms if r.name == room_name), None)
+        if room is None:
+            raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
+        if not task:
+            raise HTTPException(status_code=409, detail="Task name is empty")
+        if task in room.tasks:
+            raise HTTPException(status_code=409, detail=f"Task '{task}' already exists in '{room_name}'")
+        room.tasks.append(task)
+        save_config(config, CONFIG_PATH)
     log.info("task.added", extra={"room": room_name, "task": task})
     return {"task": task}
 
 
-@app.delete("/api/rooms/{room_name}/tasks/{task}")
+# `:path` so tasks containing "/" (e.g. "Sweep / Vacuum") route properly.
+@app.delete("/api/rooms/{room_name}/tasks/{task:path}")
 async def api_delete_task(room_name: str, task: str):
-    config = load_config(CONFIG_PATH)
-    room = next((r for r in config.rooms if r.name == room_name), None)
-    if room is None:
-        raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
-    room.tasks = [t for t in room.tasks if t != task]
-    save_config(config, CONFIG_PATH)
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        room = next((r for r in config.rooms if r.name == room_name), None)
+        if room is None:
+            raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
+        room.tasks = [t for t in room.tasks if t != task]
+        save_config(config, CONFIG_PATH)
     log.info("task.deleted", extra={"room": room_name, "task": task})
     return {"detail": f"Removed task '{task}' from '{room_name}'"}
 
@@ -267,25 +327,29 @@ async def api_members():
 
 @app.post("/api/members", status_code=201)
 async def api_add_member(req: AddMemberReq):
-    config = load_config(CONFIG_PATH)
-    name = req.name.strip()
-    if not name:
-        raise HTTPException(status_code=409, detail="Member name is empty")
-    if any(m.name == name for m in config.members):
-        raise HTTPException(status_code=409, detail=f"Member '{name}' already exists")
-    config.members.append(Member(name=name))
-    save_config(config, CONFIG_PATH)
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        name = req.name.strip()
+        if not name:
+            raise HTTPException(status_code=409, detail="Member name is empty")
+        if any(m.name.lower() == name.lower() for m in config.members):
+            raise HTTPException(status_code=409, detail=f"Member '{name}' already exists")
+        config.members.append(Member(name=name))
+        save_config(config, CONFIG_PATH)
+        added = config.members[-1]
+        base_url = config.ntfy_base_url
     log.info("member.added", extra={"member": name})
-    return _member_json(config.members[-1], config.ntfy_base_url)
+    return _member_json(added, base_url)
 
 
 @app.delete("/api/members/{name}")
 async def api_delete_member(name: str):
-    config = load_config(CONFIG_PATH)
-    if not any(m.name == name for m in config.members):
-        raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
-    config.members = [m for m in config.members if m.name != name]
-    save_config(config, CONFIG_PATH)
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        if not any(m.name == name for m in config.members):
+            raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
+        config.members = [m for m in config.members if m.name != name]
+        save_config(config, CONFIG_PATH)
     log.info("member.deleted", extra={"member": name})
     return {"detail": f"Removed member '{name}'"}
 
@@ -298,9 +362,10 @@ async def api_settings():
 
 @app.post("/api/settings/notify-times", status_code=201)
 async def api_add_notify_time(req: AddNotifyTimeReq):
-    config = load_config(CONFIG_PATH)
-    time = req.time.strip()
-    updated = _save_notify_times(config, config.notify_times + [time])
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        time = req.time.strip()
+        updated = _save_notify_times(config, config.notify_times + [time])
     if updated is None:
         raise HTTPException(status_code=400, detail=f"Invalid time '{time}' — use HH:MM")
     log.info("notify_time.added", extra={"time": time})
@@ -309,9 +374,10 @@ async def api_add_notify_time(req: AddNotifyTimeReq):
 
 @app.delete("/api/settings/notify-times/{time}")
 async def api_delete_notify_time(time: str):
-    config = load_config(CONFIG_PATH)
-    remaining = [t for t in config.notify_times if t != time]
-    updated = _save_notify_times(config, remaining)
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        remaining = [t for t in config.notify_times if t != time]
+        updated = _save_notify_times(config, remaining)
     log.info("notify_time.deleted", extra={"time": time})
     return {"notify_times": updated.notify_times if updated else remaining}
 
@@ -366,17 +432,18 @@ async def api_checklist_post(member: str, req: UpdateChecklistReq):
 
 @app.post("/api/full-clean")
 async def api_full_clean_start():
-    config = load_config(CONFIG_PATH)
-    if not config.rooms or not config.members:
-        raise HTTPException(status_code=409, detail="Add rooms and members first")
-    if config.full_clean_active:
-        return {"active": True, "assignments": todays_rooms(config), "sent": [], "failed": []}
-    idx = get_day_index(config.start_date, config.today)
-    config.full_clean = FullClean(
-        date=config.today,
-        assignments=get_full_clean(idx, config.rooms, [m.name for m in config.members]),
-    )
-    save_config(config, CONFIG_PATH)
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        if not config.rooms or not config.members:
+            raise HTTPException(status_code=409, detail="Add rooms and members first")
+        if config.full_clean_active:
+            return {"active": True, "assignments": todays_rooms(config), "sent": [], "failed": []}
+        idx = get_day_index(config.start_date, config.today)
+        config.full_clean = FullClean(
+            date=config.today,
+            assignments=get_full_clean(idx, config.rooms, [m.name for m in config.members]),
+        )
+        save_config(config, CONFIG_PATH)
     log.info("full_clean.started", extra={"date": str(config.today)})
     results = await notify_today(config, trigger="full_clean")
     return {
@@ -389,9 +456,10 @@ async def api_full_clean_start():
 
 @app.delete("/api/full-clean")
 async def api_full_clean_stop():
-    config = load_config(CONFIG_PATH)
-    config.full_clean = None
-    save_config(config, CONFIG_PATH)
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        config.full_clean = None
+        save_config(config, CONFIG_PATH)
     log.info("full_clean.stopped")
     return {"active": False}
 
@@ -405,26 +473,30 @@ async def api_lists():
 
 @app.post("/api/lists", status_code=201)
 async def api_add_list(req: AddListReq):
-    store = load_lists(LISTS_PATH)
-    name = req.name.strip()
-    if not name:
-        raise HTTPException(status_code=409, detail="List name is empty")
-    if store.find(name) is not None:
-        raise HTTPException(status_code=409, detail=f"List '{name}' already exists")
-    store.lists.append(ShoppingList(name=name))
-    save_lists(store, LISTS_PATH)
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        name = req.name.strip()
+        if not name:
+            raise HTTPException(status_code=409, detail="List name is empty")
+        if store.find(name) is not None:
+            raise HTTPException(status_code=409, detail=f"List '{name}' already exists")
+        store.lists.append(ShoppingList(name=name))
+        save_lists(store, LISTS_PATH)
+        created = store.lists[-1]
     log.info("list.added", extra={"list": name})
-    return _list_json(store.lists[-1])
+    return _list_json(created)
 
 
 @app.delete("/api/lists/{list_name}")
 async def api_delete_list(list_name: str):
-    store = load_lists(LISTS_PATH)
-    if store.find(list_name) is None:
-        raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
-    gone = [i.image for i in store.find(list_name).items if i.image]
-    store.lists = [sl for sl in store.lists if sl.name != list_name]
-    save_lists(store, LISTS_PATH)
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        existing = store.find(list_name)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        gone = [i.image for i in existing.items if i.image]
+        store.lists = [sl for sl in store.lists if sl.name != list_name]
+        save_lists(store, LISTS_PATH)
     for name in gone:
         photos.remove(PHOTOS_DIR, name)
     log.info("list.deleted", extra={"list": list_name})
@@ -433,71 +505,79 @@ async def api_delete_list(list_name: str):
 
 @app.post("/api/lists/{list_name}/items", status_code=201)
 async def api_add_list_item(list_name: str, req: AddListItemReq):
-    store = load_lists(LISTS_PATH)
-    slist = store.find(list_name)
-    if slist is None:
-        raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
-    item = req.item.strip()
-    if not item:
-        raise HTTPException(status_code=409, detail="Item name is empty")
-    existing = slist.find(item)
-    if existing is not None and not existing.done:
-        raise HTTPException(status_code=409, detail=f"'{item}' is already on {list_name}")
-    if existing is not None:
-        # Re-adding something already bought just puts it back on the list.
-        existing.done = False
-    else:
-        slist.items.append(ListItem(name=item))
-    save_lists(store, LISTS_PATH)
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        if slist is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        item = req.item.strip()
+        if not item:
+            raise HTTPException(status_code=409, detail="Item name is empty")
+        existing = slist.find(item)
+        if existing is not None and not existing.done:
+            raise HTTPException(status_code=409, detail=f"'{item}' is already on {list_name}")
+        if existing is not None:
+            # Re-adding something already bought just puts it back on the list.
+            existing.done = False
+        else:
+            slist.items.append(ListItem(name=item))
+        save_lists(store, LISTS_PATH)
+        out = _list_json(slist)
     log.info("list_item.added", extra={"list": list_name, "item": item})
-    return _list_json(slist)
+    return out
 
 
 @app.put("/api/lists/{list_name}/items")
 async def api_set_list_item(list_name: str, req: SetListItemReq):
     """Set (not flip) an item's bought state, so taps from two phones at once
     land on the same answer."""
-    store = load_lists(LISTS_PATH)
-    slist = store.find(list_name)
-    entry = slist.find(req.item) if slist else None
-    if entry is None:
-        raise HTTPException(status_code=404, detail=f"'{req.item}' is not on {list_name}")
-    entry.done = req.done
-    save_lists(store, LISTS_PATH)
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        entry = slist.find(req.item) if slist else None
+        if entry is None:
+            raise HTTPException(status_code=404, detail=f"'{req.item}' is not on {list_name}")
+        entry.done = req.done
+        save_lists(store, LISTS_PATH)
+        out = _list_json(slist)
     log.info("list_item.toggled", extra={"list": list_name, "item": req.item, "done": req.done})
-    return _list_json(slist)
+    return out
 
 
 # `:path` so an item like "1/2 gallon milk" still routes
 @app.delete("/api/lists/{list_name}/items/{item:path}")
 async def api_delete_list_item(list_name: str, item: str):
-    store = load_lists(LISTS_PATH)
-    slist = store.find(list_name)
-    if slist is None:
-        raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
-    gone = [i.image for i in slist.items if i.name == item and i.image]
-    slist.items = [i for i in slist.items if i.name != item]
-    save_lists(store, LISTS_PATH)
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        if slist is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        gone = [i.image for i in slist.items if i.name == item and i.image]
+        slist.items = [i for i in slist.items if i.name != item]
+        save_lists(store, LISTS_PATH)
+        out = _list_json(slist)
     for name in gone:
         photos.remove(PHOTOS_DIR, name)
     log.info("list_item.deleted", extra={"list": list_name, "item": item})
-    return _list_json(slist)
+    return out
 
 
 @app.post("/api/lists/{list_name}/clear")
 async def api_clear_bought(list_name: str):
-    store = load_lists(LISTS_PATH)
-    slist = store.find(list_name)
-    if slist is None:
-        raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
-    removed = slist.bought
-    gone = [i.image for i in slist.items if i.done and i.image]
-    slist.items = [i for i in slist.items if not i.done]
-    save_lists(store, LISTS_PATH)
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        if slist is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        removed = slist.bought
+        gone = [i.image for i in slist.items if i.done and i.image]
+        slist.items = [i for i in slist.items if not i.done]
+        save_lists(store, LISTS_PATH)
+        out = {**_list_json(slist), "removed": removed}
     for name in gone:
         photos.remove(PHOTOS_DIR, name)
     log.info("list.cleared", extra={"list": list_name, "removed": removed})
-    return {**_list_json(slist), "removed": removed}
+    return out
 
 
 _PHOTO_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp"}
@@ -505,44 +585,50 @@ _PHOTO_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "we
 
 @app.put("/api/lists/{list_name}/photo")
 async def api_set_list_photo(list_name: str, item: str = Form(...), file: UploadFile = File(...)):
-    store = load_lists(LISTS_PATH)
-    slist = store.find(list_name)
-    if slist is None:
-        raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
-    entry = slist.find(item)
-    if entry is None:
-        raise HTTPException(status_code=404, detail=f"'{item}' is not on {list_name}")
+    # Read and validate upload bytes before acquiring the lock or reading YAML.
     data = await file.read(photos.MAX_BYTES + 1)
-    if len(data) > photos.MAX_BYTES:
-        raise HTTPException(status_code=413, detail="Photo is too big (max 10 MB)")
-    ext = photos.sniff(data)
-    if ext is None:
-        raise HTTPException(
-            status_code=415, detail="That file isn't a photo. Use JPEG, PNG, WebP or GIF."
-        )
-    old = entry.image
-    entry.image = photos.save(PHOTOS_DIR, data, ext)
-    save_lists(store, LISTS_PATH)
+    too_big = len(data) > photos.MAX_BYTES
+    ext = None if too_big else photos.sniff(data)
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        if slist is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        entry = slist.find(item)
+        if entry is None:
+            raise HTTPException(status_code=404, detail=f"'{item}' is not on {list_name}")
+        if too_big:
+            raise HTTPException(status_code=413, detail="Photo is too big (max 10 MB)")
+        if ext is None:
+            raise HTTPException(
+                status_code=415, detail="That file isn't a photo. Use JPEG, PNG, WebP or GIF."
+            )
+        old = entry.image
+        entry.image = photos.save(PHOTOS_DIR, data, ext)
+        save_lists(store, LISTS_PATH)
+        out = _list_json(slist)
     photos.remove(PHOTOS_DIR, old)
     log.info("list_item.photo_set", extra={"list": list_name, "item": item})
-    return _list_json(slist)
+    return out
 
 
 @app.delete("/api/lists/{list_name}/photo/{item:path}")
 async def api_remove_list_photo(list_name: str, item: str):
-    store = load_lists(LISTS_PATH)
-    slist = store.find(list_name)
-    if slist is None:
-        raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
-    entry = slist.find(item)
-    if entry is None:
-        raise HTTPException(status_code=404, detail=f"'{item}' is not on {list_name}")
-    old = entry.image
-    entry.image = None
-    save_lists(store, LISTS_PATH)
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        if slist is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        entry = slist.find(item)
+        if entry is None:
+            raise HTTPException(status_code=404, detail=f"'{item}' is not on {list_name}")
+        old = entry.image
+        entry.image = None
+        save_lists(store, LISTS_PATH)
+        out = _list_json(slist)
     photos.remove(PHOTOS_DIR, old)
     log.info("list_item.photo_removed", extra={"list": list_name, "item": item})
-    return _list_json(slist)
+    return out
 
 
 # `:path` so an encoded "..%2F" (decoded to "/") still lands here, not on the SPA catch-all

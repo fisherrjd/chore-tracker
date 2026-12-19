@@ -11,7 +11,8 @@ def run():
     # CHORE_PORT lets a local dev run sit beside the k3s pod, which already
     # exposes 3030 on this host.
     port = int(os.environ.get("CHORE_PORT", "3030"))
-    uvicorn.run("chore_tracker.main:app", host="0.0.0.0", port=port, reload=True)
+    reload = os.getenv("CHORE_RELOAD") == "1"
+    uvicorn.run("chore_tracker.main:app", host="0.0.0.0", port=port, reload=reload)
 
 
 if __name__ == "__main__":

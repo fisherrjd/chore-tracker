@@ -72,6 +72,45 @@ def test_empty_inputs_return_empty():
     assert get_assignment(0, ["A"], []) == {}
 
 
+def test_non_divisible_rotation_is_fair_and_covers_all_rooms():
+    import math
+
+    for n_rooms, n_people in [(3, 2), (5, 2), (7, 3), (6, 4), (5, 3)]:
+        rooms = [f"R{i}" for i in range(n_rooms)]
+        people = [f"P{i}" for i in range(n_people)]
+        window = math.ceil(n_rooms / n_people)
+
+        # Every ceil(n_rooms / n_people) consecutive days covers every room (no dropped tail).
+        covered = set()
+        for day in range(window):
+            assignment = get_assignment(day, rooms, people)
+            assert len(set(assignment.values())) == n_people
+            covered.update(assignment.values())
+        assert covered == set(rooms), (n_rooms, n_people)
+
+        # No two consecutive days have the exact same assignment.
+        for day in range(n_rooms * 2):
+            assert get_assignment(day, rooms, people) != get_assignment(day + 1, rooms, people)
+
+        # Over n_rooms days, every person cleans every room exactly once.
+        seen = {p: [] for p in people}
+        for day in range(n_rooms):
+            for person, room in get_assignment(day, rooms, people).items():
+                seen[person].append(room)
+        for person, room_list in seen.items():
+            assert sorted(room_list) == sorted(rooms), (n_rooms, n_people, person, room_list)
+
+
+def test_more_people_than_rooms_rotates_across_days():
+    rooms = ["R0", "R1"]
+    people = ["P1", "P2", "P3"]
+    day0 = get_assignment(0, rooms, people)
+    day1 = get_assignment(1, rooms, people)
+    assert day0 != day1
+    assert set(day0.values()) == set(rooms)
+    assert set(day1.values()) == set(rooms)
+
+
 def test_get_schedule_shape_and_dates():
     from chore_tracker.config import AppConfig
     from tests.helpers import default_config

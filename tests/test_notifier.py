@@ -77,6 +77,17 @@ def test_send_notification_no_click_when_no_dashboard(fake_http):
     assert "Click" not in fake_http.calls[0]["headers"]
 
 
+def test_send_notification_encodes_slash_and_spaces_in_click_and_topic(fake_http):
+    asyncio.run(
+        notifier.send_notification(
+            Member(name="Alice/Bob 1"), "Kitchen", ["Dishes"], "https://n", "https://chores.jade.rip"
+        )
+    )
+    call = fake_http.calls[0]
+    assert call["url"] == "https://n/alice-bob-1"
+    assert call["headers"]["Click"] == "https://chores.jade.rip/checklist/Alice%2FBob%201"
+
+
 def test_send_notification_strips_trailing_slash_on_base(fake_http):
     asyncio.run(
         notifier.send_notification(Member(name="Bob"), "Bath", ["Toilet"], "https://ntfy.example.com/")
