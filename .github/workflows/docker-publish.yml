@@ -84,16 +84,21 @@ jobs:
           CURRENT: ${{ steps.ver.outputs.version }}
         run: |
           next=$(python3 - <<'PY'
-          import os, re, pathlib
+          import json, os, re, pathlib
           major, minor, patch = os.environ["CURRENT"].split(".")
           nxt = f"{major}.{minor}.{int(patch) + 1}"
           p = pathlib.Path("pyproject.toml")
           p.write_text(re.sub(r'^version = ".*"$', f'version = "{nxt}"', p.read_text(), count=1, flags=re.M))
+          spec = pathlib.Path("openapi.json")
+          if spec.exists():
+              data = json.loads(spec.read_text())
+              data["info"]["version"] = nxt
+              spec.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
           print(nxt)
           PY
           )
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add pyproject.toml
+          git add pyproject.toml openapi.json
           git commit -m "chore: release v${CURRENT}, bump to ${next} [skip ci]"
           git push origin HEAD:main
