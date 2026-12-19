@@ -590,3 +590,53 @@ def test_two_members_on_one_room_share_ticks(client):
     tasks = client.get(f"/api/checklist/{a}").json()["tasks"]
     client.post(f"/api/checklist/{a}", json={"tasks": [tasks[0]]})
     assert client.get(f"/api/checklist/{b}").json()["done"] == [tasks[0]]
+
+
+# ── root static files (icons, manifest) ───────────────────────────────────────
+
+def _dist():
+    import os
+    from pathlib import Path
+    return Path(os.environ["CHORE_BASE"]) / "frontend" / "dist"
+
+
+def test_root_static_files_served_with_content_types(client):
+    dist = _dist()
+    files = {
+        "favicon.svg": (b"<svg xmlns='http://www.w3.org/2000/svg'/>", "image/svg+xml"),
+        "manifest.webmanifest": (b'{"name": "stub"}', "application/manifest+json"),
+        "icon-192.png": (b"\x89PNG\r\n\x1a\nstub", "image/png"),
+    }
+    try:
+        for name, (body, _) in files.items():
+            (dist / name).write_bytes(body)
+        for name, (body, ctype) in files.items():
+            r = client.get(f"/{name}")
+            assert r.status_code == 200, name
+            assert r.headers["content-type"].split(";")[0] == ctype, name
+            assert r.content == body, name
+        for path in ("/rooms", "/missing.png"):
+            r = client.get(path)
+            assert r.status_code == 200
+            assert r.headers["content-type"].startswith("text/html")
+            assert "chore tracker" in r.text
+    finally:
+        for name in files:
+            (dist / name).unlink(missing_ok=True)
+
+
+def test_static_traversal_does_not_leak(client):
+    dist = _dist()
+    secret = dist.parent / "secret.txt"
+    fav = dist / "favicon.svg"
+    stub = b"<svg>STUB-FAVICON</svg>"
+    try:
+        secret.write_text("SENTINEL-7f3a")
+        fav.write_bytes(stub)
+        for path in ("/..%2Fsecret.txt", "/%2e%2e/secret.txt", "/frontend/secret.txt", "/frontend/dist/favicon.svg"):
+            r = client.get(path)
+            assert "SENTINEL-7f3a" not in r.text, path
+            assert r.content != stub, path
+    finally:
+        secret.unlink(missing_ok=True)
+        fav.unlink(missing_ok=True)

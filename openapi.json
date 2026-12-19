@@ -1303,17 +1303,35 @@
     },
     "/{full_path}": {
       "get": {
-        "summary": "Single-page app. Any path not matched above returns frontend/dist/index.html (this is how /, /lists, /rooms, /members, /settings and /checklist/{member} load). The path may contain slashes.",
+        "summary": "Single-page app and root static files. A single-segment path naming an existing file in frontend/dist (favicon.svg, manifest.webmanifest, icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png) is served as that file with Cache-Control public, max-age=86400. Any other path returns frontend/dist/index.html (this is how /, /lists, /rooms, /members, /settings and /checklist/{member} load). The path may contain slashes.",
         "tags": [
           "Pages"
         ],
         "responses": {
           "200": {
-            "description": "The built SPA",
+            "description": "The built SPA, or the requested root static file",
             "content": {
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              },
+              "application/manifest+json": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }

@@ -25,6 +25,12 @@ LISTS_PATH = Path(os.environ.get("CHORE_LISTS", CONFIG_PATH.with_name("lists.yam
 # Item photos sit beside the lists file; the dir is created on first upload.
 PHOTOS_DIR = Path(os.environ.get("CHORE_PHOTOS", LISTS_PATH.with_name("list-photos")))
 
+ROOT_MEDIA_TYPES = {
+    ".webmanifest": "application/manifest+json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+}
+
 log = logging.getLogger(__name__)
 
 scheduler = AsyncIOScheduler()
@@ -565,6 +571,15 @@ async def api_notify_today():
 
 @app.get("/{full_path:path}")
 async def spa_fallback(full_path: str):
+    if full_path and "/" not in full_path and not full_path.startswith("."):
+        candidate = DIST / full_path
+        if candidate.is_file() and candidate.resolve().parent == DIST.resolve():
+            media_type = ROOT_MEDIA_TYPES.get(candidate.suffix.lower())
+            return FileResponse(
+                candidate,
+                media_type=media_type,
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
     index = DIST / "index.html"
     if index.exists():
         return FileResponse(index)

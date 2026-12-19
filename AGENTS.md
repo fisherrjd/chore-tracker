@@ -123,7 +123,7 @@ List JSON items are `{name, done, image_url}`; `image_url` is `/api/photos/<file
 
 FastAPI serves the built SPA:
 - `/assets/*` → `frontend/dist/assets/` (conditional mount, skipped if absent)
-- `/{full_path:path}` catch-all → `frontend/dist/index.html` (404 gracefully if not built)
+- `/{full_path:path}` catch-all → a single-segment file that exists in `frontend/dist/` (PWA files copied from `frontend/public/`: `favicon.svg`, `manifest.webmanifest`, `icon-*.png`, `apple-touch-icon.png`; cached 1 day), else `frontend/dist/index.html` (404 gracefully if not built)
 
 Vue Router handles client-side routing for `/`, `/rooms`, `/members`, `/settings`, `/checklist/:member`. The `/checklist/{member}` route is the ntfy notification deep-link target.
 
@@ -143,7 +143,11 @@ Notifications fire from an in-process `AsyncIOScheduler`. Works **only at replic
 - The split is saved in `config.yaml` with its date (not in memory) so a restart neither undoes the day's plan nor reshuffles it; tomorrow the rotation is back with no cleanup.
 - Not done: manual room choice, multi-day cleans, a notification on "Back to normal", persisting ticks.
 
+- PWA icon: a broom on a purple tile, full set (favicon SVG + manifest + PNGs) so phones show a real home-screen icon. PNGs are drawn by the stdlib script `frontend/scripts/make_icons.py` (no new tools; iOS ignores SVG touch icons); rerun `python frontend/scripts/make_icons.py` and commit the PNGs to change the art. `favicon.svg` is the source of truth.
+
 ## Conventions & gotchas
+
+- **Root static files:** Vite copies `public/` to the `dist/` root, but only `/assets` is mounted, so `spa_fallback` serves existing single-segment files from `DIST` (resolved parent must equal `DIST`; no traversal). Tests: `tests/test_web.py`, `tests/test_icons.py`.
 
 - **Full clean:** always use `scheduler.todays_rooms(config)` for "who has which rooms today"; never `get_assignment` directly in routes/notifier. `/api/schedule` and `schedule` in `/api/home` deliberately ignore a full clean.
 - **Checklist saves:** `ChecklistView.vue` watches `done` with `{ deep: true }` (guarded by `seeding`) because it is a `Record<room, tasks>`; after each save it compares the response's rooms to the screen and re-seeds + toasts if the mode changed elsewhere.
