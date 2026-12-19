@@ -76,11 +76,6 @@ export const api = {
 
   checklist: (member: string) =>
     req<ChecklistData>(`/api/checklist/${encodeURIComponent(member)}`),
-  updateChecklist: (member: string, tasks: string[]) =>
-    req<{ member: string; done: string[] }>(`/api/checklist/${encodeURIComponent(member)}`, {
-      method: 'POST',
-      body: JSON.stringify({ tasks }),
-    }),
 
   updateChecklistRooms: (member: string, rooms: Record<string, string[]>) =>
     req<ChecklistSaved>(`/api/checklist/${encodeURIComponent(member)}`, {
@@ -89,7 +84,7 @@ export const api = {
     }),
 
   startFullClean: () => req<FullCleanResult>('/api/full-clean', { method: 'POST' }),
-  stopFullClean: () => req<FullCleanResult>('/api/full-clean', { method: 'DELETE' }),
+  stopFullClean: () => req<{ active: false }>('/api/full-clean', { method: 'DELETE' }),
 
   notifyToday: () => req<NotifyResult>('/api/notify/today', { method: 'POST' }),
 
