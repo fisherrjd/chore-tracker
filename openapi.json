@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Chore Tracker",
-    "version": "0.5.4",
+    "version": "0.5.5",
     "description": "Household chore rotation and shopping lists. No authentication: the app is meant to sit on a private network. Errors are JSON {\"detail\": \"...\"}."
   },
   "paths": {
