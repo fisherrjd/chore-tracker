@@ -49,6 +49,10 @@ Docker image and deploy steps are in [OPS.md](../OPS.md).
 - **Checklist (`/checklist/<member>`)**: that member's rooms for today with
   their tasks; ticks save automatically. Reminder notifications link here.
 
+The app is installable: "Add to Home Screen" on a phone saves it as "Chores"
+with a broom icon and opens it full screen (the manifest and icons are served
+from the site root).
+
 The rotation needs the number of rooms to divide evenly by the number of
 members. Checklist ticks are kept in memory only and reset when the server
 restarts.

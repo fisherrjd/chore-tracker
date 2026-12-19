@@ -1,5 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- placeholder mark: replace when you clone this template -->
-  <rect width="32" height="32" rx="7" fill="#f5c14e"/>
-  <circle cx="16" cy="16" r="7" fill="#294a38"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Chores broom</title>
+  <rect width="512" height="512" rx="112" fill="#8b5cf6"/>
+  <g transform="rotate(30 256 256)">
+    <rect x="240" y="56" width="32" height="230" rx="16" fill="#fff4e6"/>
+    <path d="M204 306 L308 306 L372 456 L140 456 Z" fill="#ff8a3d"/>
+    <rect x="200" y="270" width="112" height="40" rx="10" fill="#3b2a1e"/>
+    <path d="M226 330 L196 444 M256 330 L256 444 M286 330 L316 444" stroke="#3b2a1e" stroke-width="10" stroke-linecap="round"/>
+  </g>
 </svg>
