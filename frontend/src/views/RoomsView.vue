@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Badge } from '@fisherrjd/ui/badge'
 import { Button } from '@fisherrjd/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@fisherrjd/ui/card'
 import { Input } from '@fisherrjd/ui/input'
@@ -18,9 +19,12 @@ import { onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
 import { useLiveReload } from '@/lib/events'
-import type { Room } from '@/types'
+import type { Room, TaskCadence } from '@/types'
+
+const CADENCES: TaskCadence[] = ['always', 'weekly', 'biweekly', 'monthly', 'once']
 
 const rooms = ref<Room[]>([])
+const lastCleanedDays = ref<Record<string, number>>({})
 const loading = ref(true)
 const loadError = ref<string | null>(null)
 const newRoom = ref('')
@@ -38,7 +42,9 @@ async function load(silent = false) {
     loadError.value = null
   }
   try {
-    rooms.value = await api.rooms()
+    const [roomList, history] = await Promise.all([api.rooms(), api.history().catch(() => null)])
+    rooms.value = roomList
+    if (history) lastCleanedDays.value = history.last_cleaned_days
   } catch (e) {
     if (!silent) {
       loadError.value = e instanceof Error ? e.message : 'Failed to load rooms'
@@ -46,6 +52,24 @@ async function load(silent = false) {
     }
   } finally {
     if (!silent) loading.value = false
+  }
+}
+
+function lastCleanedLabel(roomName: string): string | null {
+  const days = lastCleanedDays.value[roomName]
+  if (days === undefined) return null
+  if (days === 0) return 'Cleaned today'
+  if (days === 1) return 'Cleaned 1 day ago'
+  return `Cleaned ${days} days ago`
+}
+
+async function setCadence(roomName: string, task: string, cadence: TaskCadence) {
+  try {
+    const updated = await api.setTaskCadence(roomName, task, cadence)
+    const idx = rooms.value.findIndex((r) => r.name === roomName)
+    if (idx >= 0) rooms.value[idx] = updated
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : 'Failed to update cadence')
   }
 }
 
@@ -232,7 +256,12 @@ onMounted(load)
                 <XIcon class="size-3.5" />
               </Button>
             </form>
-            <CardTitle v-else class="min-w-0 flex-1 truncate text-base">{{ room.name }}</CardTitle>
+            <div v-else class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <CardTitle class="truncate text-base">{{ room.name }}</CardTitle>
+              <Badge v-if="lastCleanedLabel(room.name)" variant="secondary" class="text-[11px]">
+                {{ lastCleanedLabel(room.name) }}
+              </Badge>
+            </div>
 
             <div class="flex shrink-0 items-center gap-0.5">
               <button
@@ -296,7 +325,15 @@ onMounted(load)
               </form>
               <template v-else>
                 <span class="min-w-0 flex-1 truncate">{{ task }}</span>
-                <div class="flex shrink-0 items-center">
+                <div class="flex shrink-0 items-center gap-0.5">
+                  <select
+                    class="h-7 rounded-md border border-input bg-background px-1.5 text-xs text-muted-foreground"
+                    :aria-label="`Cadence for ${task}`"
+                    :value="room.task_cadences?.[task] ?? 'always'"
+                    @change="(e) => setCadence(room.name, task, (e.target as HTMLSelectElement).value as TaskCadence)"
+                  >
+                    <option v-for="c in CADENCES" :key="c" :value="c">{{ c }}</option>
+                  </select>
                   <button
                     type="button"
                     class="flex size-8 items-center justify-center rounded-md text-muted-foreground/60 hover:text-foreground disabled:opacity-30"

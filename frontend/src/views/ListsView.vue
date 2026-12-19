@@ -26,11 +26,15 @@ import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
 import { useLiveReload } from '@/lib/events'
+import { enqueueMutation, getQueueCount, replayQueue } from '@/lib/offlineQueue'
 import { uploadPhoto } from '@/lib/photo'
 import type { ListItem, ShoppingList } from '@/types'
 
 const idPrefix = useId()
 const lists = ref<ShoppingList[]>([])
+const isOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine)
+const pendingCount = ref(0)
+const syncing = ref(false)
 const staplesByList = ref<Record<string, string[]>>({})
 const boughtOpen = ref<Record<string, boolean>>({})
 const staplesOpen = ref<Record<string, boolean>>({})
@@ -150,16 +154,108 @@ function photoKey(list: string, item: string) {
   return `${list}\0${item}`
 }
 
+async function refreshQueueCount() {
+  pendingCount.value = await getQueueCount()
+}
+
+async function flushOfflineQueue() {
+  if (!isOnline.value || syncing.value) return
+  const count = await getQueueCount()
+  if (!count) {
+    pendingCount.value = 0
+    return
+  }
+  syncing.value = true
+  try {
+    const res = await replayQueue(async (m) => {
+      if (m.type === 'add') await api.addListItem(m.list, m.item)
+      else await api.setListItem(m.list, m.item, m.done ?? false)
+    })
+    pendingCount.value = res.remaining
+    if (res.replayed > 0) {
+      toast.success(`Synced ${res.replayed} offline change${res.replayed === 1 ? '' : 's'}`)
+      await load(true)
+    }
+  } finally {
+    syncing.value = false
+  }
+}
+
+function isNetworkFailure(e: unknown): boolean {
+  return !navigator.onLine || (e instanceof TypeError && !(e instanceof ApiError))
+}
+
+function onOnline() {
+  isOnline.value = true
+  void flushOfflineQueue()
+}
+
+function onOffline() {
+  isOnline.value = false
+}
+
+function applyOptimisticAdd(listName: string, itemName: string) {
+  const sl = lists.value.find((l) => l.name === listName)
+  if (!sl) return
+  const existing = sl.items.find((i) => i.name === itemName)
+  if (existing) {
+    if (existing.done) {
+      existing.done = false
+      sl.remaining += 1
+      sl.bought = Math.max(0, sl.bought - 1)
+    }
+  } else {
+    sl.items.push({ name: itemName, done: false, image_url: null })
+    sl.remaining += 1
+  }
+}
+
+function applyOptimisticToggle(listName: string, itemName: string, done: boolean) {
+  const sl = lists.value.find((l) => l.name === listName)
+  const entry = sl?.items.find((i) => i.name === itemName)
+  if (!sl || !entry || entry.done === done) return
+  entry.done = done
+  if (done) {
+    sl.remaining = Math.max(0, sl.remaining - 1)
+    sl.bought += 1
+  } else {
+    sl.remaining += 1
+    sl.bought = Math.max(0, sl.bought - 1)
+  }
+}
+
 async function addItem(list: string, explicit?: string) {
   const item = (explicit ?? newItemFor.value[list] ?? '').trim()
   if (!item || addingItemFor.value[list]) return
   const photo = explicit ? undefined : attached.value[list]?.file
   addingItemFor.value[list] = true
   try {
+    if (!isOnline.value) {
+      const ok = await enqueueMutation({ type: 'add', list, item, createdAt: Date.now() })
+      if (ok) {
+        applyOptimisticAdd(list, item)
+        if (!explicit) newItemFor.value[list] = ''
+        await refreshQueueCount()
+        toast('Saved offline — will sync when back online')
+      } else {
+        toast.error('Offline and local storage is unavailable')
+      }
+      return
+    }
     try {
       replace(await api.addListItem(list, item))
       if (!explicit) newItemFor.value[list] = ''
     } catch (e) {
+      if (isNetworkFailure(e)) {
+        const ok = await enqueueMutation({ type: 'add', list, item, createdAt: Date.now() })
+        if (ok) {
+          applyOptimisticAdd(list, item)
+          if (!explicit) newItemFor.value[list] = ''
+          await refreshQueueCount()
+          toast('Saved offline — will sync when back online')
+          return
+        }
+      }
       toast.error(message(e, 'Failed to add item'))
       return
     }
@@ -179,10 +275,28 @@ async function addItem(list: string, explicit?: string) {
 }
 
 async function setItem(list: string, item: string, done: boolean) {
+  if (!isOnline.value) {
+    const ok = await enqueueMutation({ type: 'toggle', list, item, done, createdAt: Date.now() })
+    if (ok) {
+      applyOptimisticToggle(list, item, done)
+      await refreshQueueCount()
+      toast('Saved offline — will sync when back online')
+    }
+    return
+  }
   try {
     replace(await api.setListItem(list, item, done))
     if (done) void loadStaples(list)
   } catch (e) {
+    if (isNetworkFailure(e)) {
+      const ok = await enqueueMutation({ type: 'toggle', list, item, done, createdAt: Date.now() })
+      if (ok) {
+        applyOptimisticToggle(list, item, done)
+        await refreshQueueCount()
+        toast('Saved offline — will sync when back online')
+        return
+      }
+    }
     toast.error(message(e, 'Failed to update item'))
   }
 }
@@ -318,10 +432,18 @@ useLiveReload(['lists.changed'], () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('online', onOnline)
+  window.removeEventListener('offline', onOffline)
   for (const list of Object.keys(attached.value)) clearAttached(list)
 })
 
-onMounted(load)
+onMounted(() => {
+  window.addEventListener('online', onOnline)
+  window.addEventListener('offline', onOffline)
+  void refreshQueueCount()
+  void flushOfflineQueue()
+  void load()
+})
 </script>
 
 <template>
@@ -330,6 +452,24 @@ onMounted(load)
       title="Lists"
       description="One list per store or purpose. Shared with the whole household and kept until you remove it."
     />
+
+    <Card v-if="!isOnline || syncing || pendingCount > 0" class="border-warning/40 bg-warning/10 py-3">
+      <CardContent class="flex flex-wrap items-center justify-between gap-2 px-4 text-sm">
+        <span v-if="!isOnline">
+          Offline — showing cached lists.
+          <template v-if="pendingCount"> {{ pendingCount }} change{{ pendingCount === 1 ? '' : 's' }} queued to sync.</template>
+        </span>
+        <span v-else-if="syncing">
+          Syncing {{ pendingCount }} offline change{{ pendingCount === 1 ? '' : 's' }}…
+        </span>
+        <span v-else>
+          {{ pendingCount }} offline change{{ pendingCount === 1 ? '' : 's' }} waiting to sync.
+        </span>
+        <Button v-if="isOnline && pendingCount > 0 && !syncing" variant="outline" size="xs" @click="flushOfflineQueue">
+          Sync now
+        </Button>
+      </CardContent>
+    </Card>
 
     <form class="flex gap-2" @submit.prevent="addList">
       <Input v-model="newList" placeholder="List name (e.g. Costco, Kroger, Target)" class="max-w-xs" />

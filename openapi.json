@@ -344,6 +344,22 @@
         }
       }
     },
+    "/api/rooms/{room_name}/tasks/cadence": {
+      "patch": {
+        "summary": "Set optional recurrence cadence for a room task (always, weekly, biweekly, monthly, once)",
+        "tags": [
+          "Rooms"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated room"
+          },
+          "404": {
+            "description": "Room or task not found"
+          }
+        }
+      }
+    },
     "/api/rooms/{room_name}/tasks/{task}": {
       "delete": {
         "summary": "Remove a task from a room (succeeds even if the task is absent)",
@@ -1622,6 +1638,19 @@
           },
           "404": {
             "description": "Member not found"
+          }
+        }
+      }
+    },
+    "/api/history": {
+      "get": {
+        "summary": "Daily completion history, household streak, and days since each room was last cleaned",
+        "tags": [
+          "Home"
+        ],
+        "responses": {
+          "200": {
+            "description": "Completion history summary"
           }
         }
       }
