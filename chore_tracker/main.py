@@ -15,8 +15,20 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from .checks import get_done, set_done
-from .config import AppConfig, FullClean, Member, Room, RoomSwap, config_to_dict, load_config, save_config
+from .config import AppConfig, FullClean, Member, Room, RoomSwap, TaskCadence, VALID_CADENCES, config_to_dict, load_config, save_config
 from .events import bus
+from .history import (
+    CompletionHistory,
+    compute_streak,
+    days_since_cleaned,
+    hydrate_today,
+    is_task_due,
+    load_history,
+    record_room_done,
+    rename_room_history,
+    rename_task_history,
+    save_history,
+)
 from .lists import ListItem, ShoppingList, load_lists, save_lists
 from . import photos
 from .logging_config import configure_logging
@@ -31,8 +43,9 @@ except PackageNotFoundError:
 BASE_DIR = Path(os.environ.get("CHORE_BASE", Path.cwd()))
 CONFIG_PATH = Path(os.environ.get("CHORE_CONFIG", BASE_DIR / "config.yaml"))
 DIST = BASE_DIR / "frontend" / "dist"
-# Shopping lists live beside the config by default so they share its durable mount.
+# Shopping lists and history live beside the config by default so they share its durable mount.
 LISTS_PATH = Path(os.environ.get("CHORE_LISTS", CONFIG_PATH.with_name("lists.yaml")))
+HISTORY_PATH = Path(os.environ.get("CHORE_HISTORY", CONFIG_PATH.with_name("history.yaml")))
 # Item photos sit beside the lists file; the dir is created on first upload.
 PHOTOS_DIR = Path(os.environ.get("CHORE_PHOTOS", LISTS_PATH.with_name("list-photos")))
 
@@ -40,6 +53,7 @@ ROOT_MEDIA_TYPES = {
     ".webmanifest": "application/manifest+json",
     ".svg": "image/svg+xml",
     ".png": "image/png",
+    ".js": "application/javascript",
 }
 
 log = logging.getLogger(__name__)
@@ -47,6 +61,7 @@ log = logging.getLogger(__name__)
 scheduler = AsyncIOScheduler()
 _config_lock = asyncio.Lock()
 _lists_lock = asyncio.Lock()
+_history_lock = asyncio.Lock()
 
 
 async def _daily_notify() -> None:
@@ -80,7 +95,11 @@ def _reschedule(config: AppConfig) -> None:
 async def lifespan(app: FastAPI):
     configure_logging()
     log.info("app.startup")
-    _reschedule(load_config(CONFIG_PATH))
+    cfg = load_config(CONFIG_PATH)
+    # Restore today's completion ticks from durable history after restarts.
+    idx = get_day_index(cfg.start_date, cfg.today)
+    hydrate_today(load_history(HISTORY_PATH), idx, cfg.today)
+    _reschedule(cfg)
     if not notify_disabled():
         scheduler.start()
     yield
@@ -192,6 +211,11 @@ class RestoreListItemsReq(BaseModel):
 class SwapReq(BaseModel):
     members: list[str] | None = Field(default=None, max_length=2)
 
+class SetTaskCadenceReq(BaseModel):
+    task: str = Field(max_length=200)
+    cadence: TaskCadence
+
+
 class UpdateSettingsReq(BaseModel):
     timezone: str | None = Field(default=None, max_length=100)
     ntfy_base_url: str | None = Field(default=None, max_length=300)
@@ -207,11 +231,29 @@ def _member_rooms(config: AppConfig, member: str) -> list[Room]:
     return [room_map[n] for n in todays_rooms(config).get(member, []) if n in room_map]
 
 
-def _rooms_json(config: AppConfig, idx: int, member: str) -> list[dict]:
+def _due_tasks(room: Room, today: date, history: CompletionHistory) -> list[str]:
+    room_last = history.task_last_done.get(room.name, {})
     return [
-        {"name": r.name, "tasks": r.tasks, "done": sorted(get_done(idx, r.name) & set(r.tasks))}
-        for r in _member_rooms(config, member)
+        t for t in room.tasks
+        if is_task_due(room.cadence_of(t), today, room_last.get(t))
     ]
+
+
+def _rooms_json(config: AppConfig, idx: int, member: str, history: CompletionHistory | None = None) -> list[dict]:
+    hist = history if history is not None else load_history(HISTORY_PATH)
+    out = []
+    for r in _member_rooms(config, member):
+        tasks = _due_tasks(r, config.today, hist)
+        out.append({
+            "name": r.name,
+            "tasks": tasks,
+            "done": sorted(get_done(idx, r.name) & set(tasks)),
+        })
+    return out
+
+
+def _room_payload(r: Room) -> dict:
+    return {"name": r.name, "tasks": r.tasks, "task_cadences": r.task_cadences}
 
 
 def _save_notify_times(config: AppConfig, times: list[str]) -> AppConfig | None:
@@ -319,9 +361,21 @@ async def api_events(request: Request):
     )
 
 
+@app.get("/api/history")
+async def api_history():
+    config = load_config(CONFIG_PATH)
+    history = load_history(HISTORY_PATH)
+    return {
+        "streak": compute_streak(history, config.today),
+        "last_cleaned_days": days_since_cleaned(history, config.today),
+        "days": history.days,
+    }
+
+
 @app.get("/api/home")
 async def api_home():
     config = load_config(CONFIG_PATH)
+    history = load_history(HISTORY_PATH)
     schedule = get_schedule(config, days=14)
     today_idx = get_day_index(config.start_date, config.today)
     n_rooms = len(config.rooms)
@@ -334,7 +388,7 @@ async def api_home():
         done = total = 0
         for name in room_names:
             room = room_map.get(name)
-            tasks = set(room.tasks) if room else set()
+            tasks = set(_due_tasks(room, config.today, history)) if room else set()
             done += len(get_done(today_idx, name) & tasks)
             total += len(tasks)
         done_map[person] = {"done": done, "total": total}
@@ -351,6 +405,8 @@ async def api_home():
         "full_clean_rooms": assignments if config.full_clean_active else {},
         "swapped": config.swap_active,
         "today_assignments": {m: (rs[0] if rs else "") for m, rs in assignments.items()},
+        "streak": compute_streak(history, config.today),
+        "last_cleaned_days": days_since_cleaned(history, config.today),
     }
 
 
@@ -366,7 +422,7 @@ async def api_schedule():
 @app.get("/api/rooms")
 async def api_rooms():
     config = load_config(CONFIG_PATH)
-    return [{"name": r.name, "tasks": r.tasks} for r in config.rooms]
+    return [_room_payload(r) for r in config.rooms]
 
 
 @app.post("/api/rooms", status_code=201)
@@ -382,7 +438,7 @@ async def api_add_room(req: AddRoomReq):
         save_config(config, CONFIG_PATH)
     bus.publish("config.changed")
     log.info("room.added", extra={"room": name})
-    return {"name": name, "tasks": []}
+    return {"name": name, "tasks": [], "task_cadences": {}}
 
 
 @app.post("/api/rooms/reorder")
@@ -391,7 +447,7 @@ async def api_reorder_rooms(req: ReorderReq):
         config = load_config(CONFIG_PATH)
         config.rooms = _reorder_by_name(config.rooms, req.order, lambda r: r.name)
         save_config(config, CONFIG_PATH)
-        out = [{"name": r.name, "tasks": r.tasks} for r in config.rooms]
+        out = [_room_payload(r) for r in config.rooms]
     bus.publish("config.changed")
     log.info("rooms.reordered")
     return out
@@ -421,7 +477,11 @@ async def api_rename_room(name: str, req: RenameRoomReq):
                 for m, rn in config.swap.assignments.items()
             }
         save_config(config, CONFIG_PATH)
-        out = {"name": room.name, "tasks": room.tasks}
+        out = _room_payload(room)
+    async with _history_lock:
+        hist = load_history(HISTORY_PATH)
+        rename_room_history(hist, name, new_name)
+        save_history(hist, HISTORY_PATH)
     bus.publish("config.changed")
     log.info("room.renamed", extra={"old": name, "new": new_name})
     return out
@@ -474,10 +534,36 @@ async def api_rename_task(room_name: str, req: RenameTaskReq):
         if new_task != req.task and new_task in room.tasks:
             raise HTTPException(status_code=409, detail=f"Task '{new_task}' already exists in '{room_name}'")
         room.tasks = [new_task if t == req.task else t for t in room.tasks]
+        if req.task in room.task_cadences:
+            room.task_cadences[new_task] = room.task_cadences.pop(req.task)
         save_config(config, CONFIG_PATH)
-        out = {"name": room.name, "tasks": room.tasks}
+        out = _room_payload(room)
+    async with _history_lock:
+        hist = load_history(HISTORY_PATH)
+        rename_task_history(hist, room_name, req.task, new_task)
+        save_history(hist, HISTORY_PATH)
     bus.publish("config.changed")
     log.info("task.renamed", extra={"room": room_name, "old": req.task, "new": new_task})
+    return out
+
+
+@app.patch("/api/rooms/{room_name}/tasks/cadence")
+async def api_set_task_cadence(room_name: str, req: SetTaskCadenceReq):
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        room = next((r for r in config.rooms if r.name == room_name), None)
+        if room is None:
+            raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
+        if req.task not in room.tasks:
+            raise HTTPException(status_code=404, detail=f"Task '{req.task}' not found in '{room_name}'")
+        if req.cadence == "always":
+            room.task_cadences.pop(req.task, None)
+        else:
+            room.task_cadences[req.task] = req.cadence
+        save_config(config, CONFIG_PATH)
+        out = _room_payload(room)
+    bus.publish("config.changed")
+    log.info("task.cadence_set", extra={"room": room_name, "task": req.task, "cadence": req.cadence})
     return out
 
 
@@ -490,7 +576,7 @@ async def api_reorder_tasks(room_name: str, req: ReorderReq):
             raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
         room.tasks = _reorder_by_name(room.tasks, req.order, lambda t: t)
         save_config(config, CONFIG_PATH)
-        out = {"name": room.name, "tasks": room.tasks}
+        out = _room_payload(room)
     bus.publish("config.changed")
     log.info("tasks.reordered", extra={"room": room_name})
     return out
@@ -505,6 +591,7 @@ async def api_delete_task(room_name: str, task: str):
         if room is None:
             raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
         room.tasks = [t for t in room.tasks if t != task]
+        room.task_cadences.pop(task, None)
         save_config(config, CONFIG_PATH)
     bus.publish("config.changed")
     log.info("task.deleted", extra={"room": room_name, "task": task})
@@ -668,16 +755,21 @@ async def api_checklist_post(member: str, req: UpdateChecklistReq):
     wanted = dict(req.rooms or {})
     if req.tasks is not None and mine:
         wanted.setdefault(next(iter(mine)), req.tasks)
-    for name, tasks in wanted.items():
-        room = mine.get(name)
-        if room is None:
-            continue
-        recorded = [t for t in tasks if t in set(room.tasks)]
-        set_done(idx, name, recorded)
-        log.info(
-            "checklist.updated",
-            extra={"member": member, "room": name, "done": len(recorded)},
-        )
+    async with _history_lock:
+        hist = load_history(HISTORY_PATH)
+        for name, tasks in wanted.items():
+            room = mine.get(name)
+            if room is None:
+                continue
+            due_tasks = _due_tasks(room, config.today, hist)
+            recorded = [t for t in tasks if t in set(room.tasks)]
+            set_done(idx, name, recorded)
+            record_room_done(hist, config.today, name, recorded, len(due_tasks))
+            log.info(
+                "checklist.updated",
+                extra={"member": member, "room": name, "done": len(recorded)},
+            )
+        save_history(hist, HISTORY_PATH)
     out = _checklist_json(config, idx, member)
     bus.publish("checklist.changed")
     return {k: out[k] for k in ("member", "full_clean", "done", "rooms")}
@@ -689,12 +781,17 @@ async def api_checklist_complete(member: str):
     if not any(m.name == member for m in config.members):
         raise HTTPException(status_code=404, detail=f"Unknown member '{member}'")
     idx = get_day_index(config.start_date, config.today)
-    for room in _member_rooms(config, member):
-        set_done(idx, room.name, room.tasks)
-        log.info(
-            "checklist.completed",
-            extra={"member": member, "room": room.name, "done": len(room.tasks)},
-        )
+    async with _history_lock:
+        hist = load_history(HISTORY_PATH)
+        for room in _member_rooms(config, member):
+            due_tasks = _due_tasks(room, config.today, hist)
+            set_done(idx, room.name, due_tasks)
+            record_room_done(hist, config.today, room.name, due_tasks, len(due_tasks))
+            log.info(
+                "checklist.completed",
+                extra={"member": member, "room": room.name, "done": len(due_tasks)},
+            )
+        save_history(hist, HISTORY_PATH)
     out = _checklist_json(config, idx, member)
     bus.publish("checklist.changed")
     return {k: out[k] for k in ("member", "full_clean", "done", "rooms")}
@@ -1071,10 +1168,11 @@ async def spa_fallback(full_path: str):
         candidate = DIST / full_path
         if candidate.is_file() and candidate.resolve().parent == DIST.resolve():
             media_type = ROOT_MEDIA_TYPES.get(candidate.suffix.lower())
+            cache = "no-cache" if candidate.name == "sw.js" else "public, max-age=86400"
             return FileResponse(
                 candidate,
                 media_type=media_type,
-                headers={"Cache-Control": "public, max-age=86400"},
+                headers={"Cache-Control": cache},
             )
     index = DIST / "index.html"
     if index.exists():

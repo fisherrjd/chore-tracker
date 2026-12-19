@@ -2,6 +2,7 @@ import type {
   ChecklistData,
   ChecklistSaved,
   FullCleanResult,
+  HistoryData,
   HomeData,
   MembersData,
   Member,
@@ -9,6 +10,7 @@ import type {
   Room,
   SettingsData,
   ShoppingList,
+  TaskCadence,
 } from '@/types'
 
 export class ApiError extends Error {
@@ -39,6 +41,7 @@ async function req<T>(url: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   home: () => req<HomeData>('/api/home'),
+  history: () => req<HistoryData>('/api/history'),
 
   rooms: () => req<Room[]>('/api/rooms'),
   addRoom: (name: string) =>
@@ -66,6 +69,11 @@ export const api = {
     req<Room>(`/api/rooms/${encodeURIComponent(room)}/tasks/reorder`, {
       method: 'POST',
       body: JSON.stringify({ order }),
+    }),
+  setTaskCadence: (room: string, task: string, cadence: TaskCadence) =>
+    req<Room>(`/api/rooms/${encodeURIComponent(room)}/tasks/cadence`, {
+      method: 'PATCH',
+      body: JSON.stringify({ task, cadence }),
     }),
   deleteTask: (room: string, task: string) =>
     req<{ detail: string }>(

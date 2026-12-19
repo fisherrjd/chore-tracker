@@ -1,6 +1,9 @@
+export type TaskCadence = 'always' | 'weekly' | 'biweekly' | 'monthly' | 'once'
+
 export interface Room {
   name: string
   tasks: string[]
+  task_cadences?: Record<string, TaskCadence>
 }
 
 export interface Member {
@@ -29,6 +32,14 @@ export interface HomeData {
   full_clean_rooms: Record<string, string[]>
   swapped?: boolean
   today_assignments?: Record<string, string>
+  streak?: number
+  last_cleaned_days?: Record<string, number>
+}
+
+export interface HistoryData {
+  streak: number
+  last_cleaned_days: Record<string, number>
+  days: Record<string, Record<string, string[]>>
 }
 
 export interface MembersData {

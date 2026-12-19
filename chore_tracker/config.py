@@ -4,10 +4,14 @@ import tempfile
 import yaml
 from datetime import date, datetime
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, field_validator, model_validator
+
+TaskCadence = Literal["always", "weekly", "biweekly", "monthly", "once"]
+VALID_CADENCES = ("always", "weekly", "biweekly", "monthly", "once")
 
 
 class Member(BaseModel):
@@ -24,6 +28,43 @@ class Member(BaseModel):
 class Room(BaseModel):
     name: str
     tasks: list[str] = []
+    task_cadences: dict[str, TaskCadence] = {}
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_mixed_tasks(cls, data):
+        """Accept plain string tasks AND ``{name, cadence}`` task dicts for back-compat."""
+        if not isinstance(data, dict):
+            return data
+        raw_tasks = data.get("tasks") or []
+        cadences = dict(data.get("task_cadences") or {})
+        names: list[str] = []
+        for entry in raw_tasks:
+            if isinstance(entry, dict):
+                name = str(entry.get("name", "")).strip()
+                cadence = str(entry.get("cadence", "always")).strip().lower()
+                if cadence not in VALID_CADENCES:
+                    raise ValueError(f"Invalid task cadence: {cadence!r}")
+                if name:
+                    names.append(name)
+                    if cadence != "always":
+                        cadences[name] = cadence
+            else:
+                names.append(str(entry))
+        return {**data, "tasks": names, "task_cadences": cadences}
+
+    def cadence_of(self, task: str) -> str:
+        return self.task_cadences.get(task, "always")
+
+    def to_config_dict(self) -> dict:
+        serialized_tasks: list[str | dict[str, str]] = []
+        for t in self.tasks:
+            c = self.task_cadences.get(t, "always")
+            if c != "always":
+                serialized_tasks.append({"name": t, "cadence": c})
+            else:
+                serialized_tasks.append(t)
+        return {"name": self.name, "tasks": serialized_tasks}
 
 
 class FullClean(BaseModel):
@@ -157,7 +198,7 @@ def config_to_dict(config: AppConfig) -> dict:
         "dashboard_url": config.dashboard_url,
         "notify_times": config.notify_times,
         "members": [m.model_dump() for m in config.members],
-        "rooms": [r.model_dump() for r in config.rooms],
+        "rooms": [r.to_config_dict() for r in config.rooms],
     }
     if config.full_clean is not None:
         data["full_clean"] = {

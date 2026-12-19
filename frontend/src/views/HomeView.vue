@@ -152,7 +152,11 @@ const description = computed(() => {
   const times = data.value.notify_times.length
     ? ` · notifications at ${data.value.notify_times.join(', ')}`
     : ''
-  return `${date}${times}`
+  const streak =
+    data.value.streak && data.value.streak > 0
+      ? ` · ${data.value.streak}-day streak`
+      : ''
+  return `${date}${times}${streak}`
 })
 
 useLiveReload(['config.changed', 'checklist.changed'], () => load())
