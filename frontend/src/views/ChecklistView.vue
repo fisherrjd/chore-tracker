@@ -11,12 +11,14 @@ import { toast } from 'vue-sonner'
 import Checklist from '@/components/project/Checklist.vue'
 import SaveIndicator from '@/components/project/SaveIndicator.vue'
 import { api, ApiError } from '@/lib/api'
+import { useLiveReload } from '@/lib/events'
 import type { ChecklistData, ChecklistRoom } from '@/types'
 
 const route = useRoute()
 const member = computed(() => String(route.params.member ?? ''))
 
 const data = ref<ChecklistData | null>(null)
+const members = ref<string[]>([])
 const done = ref<Record<string, string[]>>({})
 const notFound = ref(false)
 const loadError = ref<string | null>(null)
@@ -32,11 +34,22 @@ let seeding = false
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let pendingPayload: { member: string; rooms: Record<string, string[]> } | null = null
 
-async function load(targetMember = member.value) {
-  loading.value = true
-  notFound.value = false
-  loadError.value = null
-  data.value = null
+async function loadMembers() {
+  try {
+    const res = await api.members()
+    members.value = res.members.map((m) => m.name)
+  } catch {
+    // non-critical switcher pills
+  }
+}
+
+async function load(targetMember = member.value, silent = false) {
+  if (!silent) {
+    loading.value = true
+    notFound.value = false
+    loadError.value = null
+    data.value = null
+  }
   try {
     const result = await api.checklist(targetMember)
     if (member.value !== targetMember) return
@@ -48,12 +61,12 @@ async function load(targetMember = member.value) {
   } catch (e) {
     if (member.value !== targetMember) return
     if (e instanceof ApiError && e.status === 404) notFound.value = true
-    else {
+    else if (!silent) {
       loadError.value = e instanceof Error ? e.message : 'Failed to load checklist'
       toast.error('Failed to load checklist')
     }
   } finally {
-    if (member.value === targetMember) loading.value = false
+    if (!silent && member.value === targetMember) loading.value = false
   }
 }
 
@@ -152,8 +165,15 @@ function pluralizeRooms(count: number) {
   return `${count} room${count === 1 ? '' : 's'}`
 }
 
+useLiveReload(['checklist.changed', 'config.changed'], () => {
+  if (saveState.value === 'saving' || pendingPayload) return
+  void load(member.value, true)
+  void loadMembers()
+})
+
 onMounted(() => {
   window.addEventListener('pagehide', onPageHide)
+  void loadMembers()
   void load()
 })
 
@@ -165,13 +185,30 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mx-auto max-w-md space-y-6">
-    <RouterLink
-      to="/"
-      class="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
-    >
-      <ArrowLeftIcon class="size-4" />
-      Today
-    </RouterLink>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <RouterLink
+        to="/"
+        class="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <ArrowLeftIcon class="size-4" />
+        Today
+      </RouterLink>
+      <div v-if="members.length > 1" class="flex flex-wrap gap-1.5" role="navigation" aria-label="Switch member">
+        <RouterLink
+          v-for="name in members"
+          :key="name"
+          :to="`/checklist/${encodeURIComponent(name)}`"
+          class="rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+          :class="
+            name === member
+              ? 'border-primary bg-primary text-primary-foreground'
+              : 'border-border bg-background text-muted-foreground hover:text-foreground'
+          "
+        >
+          {{ name }}
+        </RouterLink>
+      </div>
+    </div>
 
     <ErrorState
       v-if="notFound"
