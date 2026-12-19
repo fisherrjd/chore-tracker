@@ -43,12 +43,29 @@ export const api = {
   rooms: () => req<Room[]>('/api/rooms'),
   addRoom: (name: string) =>
     req<Room>('/api/rooms', { method: 'POST', body: JSON.stringify({ name }) }),
+  renameRoom: (oldName: string, name: string) =>
+    req<Room>(`/api/rooms/${encodeURIComponent(oldName)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+  reorderRooms: (order: string[]) =>
+    req<Room[]>('/api/rooms/reorder', { method: 'POST', body: JSON.stringify({ order }) }),
   deleteRoom: (name: string) =>
     req<{ detail: string }>(`/api/rooms/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   addTask: (room: string, task: string) =>
     req<{ task: string }>(`/api/rooms/${encodeURIComponent(room)}/tasks`, {
       method: 'POST',
       body: JSON.stringify({ task }),
+    }),
+  renameTask: (room: string, task: string, newTask: string) =>
+    req<Room>(`/api/rooms/${encodeURIComponent(room)}/tasks`, {
+      method: 'PATCH',
+      body: JSON.stringify({ task, new_task: newTask }),
+    }),
+  reorderTasks: (room: string, order: string[]) =>
+    req<Room>(`/api/rooms/${encodeURIComponent(room)}/tasks/reorder`, {
+      method: 'POST',
+      body: JSON.stringify({ order }),
     }),
   deleteTask: (room: string, task: string) =>
     req<{ detail: string }>(
@@ -61,8 +78,19 @@ export const api = {
     req<Member>('/api/members', { method: 'POST', body: JSON.stringify({ name }) }),
   deleteMember: (name: string) =>
     req<{ detail: string }>(`/api/members/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  testNotifyMember: (name: string) =>
+    req<{ sent: boolean; disabled: boolean }>(`/api/members/${encodeURIComponent(name)}/notify`, {
+      method: 'POST',
+    }),
 
   settings: () => req<SettingsData>('/api/settings'),
+  updateSettings: (
+    patch: Partial<Pick<SettingsData, 'timezone' | 'ntfy_base_url' | 'dashboard_url' | 'start_date'>>,
+  ) =>
+    req<SettingsData>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
   addNotifyTime: (time: string) =>
     req<{ notify_times: string[] }>('/api/settings/notify-times', {
       method: 'POST',
@@ -86,6 +114,13 @@ export const api = {
   startFullClean: () => req<FullCleanResult>('/api/full-clean', { method: 'POST' }),
   stopFullClean: () => req<{ active: false }>('/api/full-clean', { method: 'DELETE' }),
 
+  swapToday: (members?: [string, string]) =>
+    req<{ active: boolean; assignments: Record<string, string> }>('/api/swap', {
+      method: 'POST',
+      ...(members ? { body: JSON.stringify({ members }) } : {}),
+    }),
+  undoSwapToday: () => req<{ active: false }>('/api/swap', { method: 'DELETE' }),
+
   notifyToday: () => req<NotifyResult>('/api/notify/today', { method: 'POST' }),
 
   lists: () => req<ShoppingList[]>('/api/lists'),
@@ -102,6 +137,16 @@ export const api = {
     req<ShoppingList>(`/api/lists/${encodeURIComponent(list)}/items`, {
       method: 'PUT',
       body: JSON.stringify({ item, done }),
+    }),
+  renameListItem: (list: string, item: string, newItem: string) =>
+    req<ShoppingList>(`/api/lists/${encodeURIComponent(list)}/items`, {
+      method: 'PATCH',
+      body: JSON.stringify({ item, new_item: newItem }),
+    }),
+  reorderListItems: (list: string, order: string[]) =>
+    req<ShoppingList>(`/api/lists/${encodeURIComponent(list)}/items/reorder`, {
+      method: 'POST',
+      body: JSON.stringify({ order }),
     }),
   deleteListItem: (list: string, item: string) =>
     req<ShoppingList>(
@@ -123,7 +168,20 @@ export const api = {
       { method: 'DELETE' },
     ),
   clearBought: (list: string) =>
-    req<ShoppingList & { removed: number }>(`/api/lists/${encodeURIComponent(list)}/clear`, {
+    req<ShoppingList & { removed: number; cleared: { name: string; done: boolean }[]; staples: string[] }>(
+      `/api/lists/${encodeURIComponent(list)}/clear`,
+      { method: 'POST' },
+    ),
+  restoreListItems: (list: string, items: { name: string; done: boolean }[]) =>
+    req<ShoppingList>(`/api/lists/${encodeURIComponent(list)}/restore`, {
       method: 'POST',
+      body: JSON.stringify({ items }),
     }),
+  listStaples: (list: string) =>
+    req<{ staples: string[] }>(`/api/lists/${encodeURIComponent(list)}/staples`),
+  deleteStaple: (list: string, item: string) =>
+    req<{ staples: string[] }>(
+      `/api/lists/${encodeURIComponent(list)}/staples/${encodeURIComponent(item)}`,
+      { method: 'DELETE' },
+    ),
 }

@@ -159,6 +159,77 @@
             }
           }
         ]
+      },
+      "patch": {
+        "summary": "Rename a room (updates active full clean and swap assignments)",
+        "tags": [
+          "Rooms"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameReq"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renamed room",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Room"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Empty or duplicate name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/rooms/reorder": {
+      "post": {
+        "summary": "Reorder rooms",
+        "tags": [
+          "Rooms"
+        ],
+        "responses": {
+          "200": {
+            "description": "Reordered rooms"
+          }
+        }
       }
     },
     "/api/rooms/{room_name}/tasks": {
@@ -236,6 +307,39 @@
                 "$ref": "#/components/schemas/TaskReq"
               }
             }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Rename a task within a room",
+        "tags": [
+          "Rooms"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated room"
+          },
+          "404": {
+            "description": "Room or task not found"
+          },
+          "409": {
+            "description": "Empty or duplicate task"
+          }
+        }
+      }
+    },
+    "/api/rooms/{room_name}/tasks/reorder": {
+      "post": {
+        "summary": "Reorder tasks within a room",
+        "tags": [
+          "Rooms"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated room"
+          },
+          "404": {
+            "description": "Room not found"
           }
         }
       }
@@ -440,11 +544,34 @@
                     },
                     "timezone": {
                       "type": "string"
+                    },
+                    "ntfy_base_url": {
+                      "type": "string"
+                    },
+                    "dashboard_url": {
+                      "type": "string"
+                    },
+                    "start_date": {
+                      "type": "string"
                     }
                   }
                 }
               }
             }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update household settings (timezone, ntfy_base_url, dashboard_url, start_date)",
+        "tags": [
+          "Settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated settings"
+          },
+          "400": {
+            "description": "Invalid setting value"
           }
         }
       }
@@ -948,6 +1075,87 @@
             }
           }
         }
+      },
+      "patch": {
+        "summary": "Rename a shopping list item while preserving its photo and bought state",
+        "tags": [
+          "Lists"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated list"
+          },
+          "404": {
+            "description": "List or item not found"
+          },
+          "409": {
+            "description": "Empty or duplicate item"
+          }
+        }
+      }
+    },
+    "/api/lists/{list_name}/items/reorder": {
+      "post": {
+        "summary": "Reorder items in a shopping list",
+        "tags": [
+          "Lists"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated list"
+          },
+          "404": {
+            "description": "List not found"
+          }
+        }
+      }
+    },
+    "/api/lists/{list_name}/restore": {
+      "post": {
+        "summary": "Restore cleared shopping list items",
+        "tags": [
+          "Lists"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated list"
+          },
+          "404": {
+            "description": "List not found"
+          }
+        }
+      }
+    },
+    "/api/lists/{list_name}/staples": {
+      "get": {
+        "summary": "List remembered staples for quick-add",
+        "tags": [
+          "Lists"
+        ],
+        "responses": {
+          "200": {
+            "description": "Staples list"
+          },
+          "404": {
+            "description": "List not found"
+          }
+        }
+      }
+    },
+    "/api/lists/{list_name}/staples/{item}": {
+      "delete": {
+        "summary": "Forget a staple item",
+        "tags": [
+          "Lists"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated staples list"
+          },
+          "404": {
+            "description": "List not found"
+          }
+        }
       }
     },
     "/api/lists/{list_name}/items/{item}": {
@@ -1358,6 +1566,91 @@
             }
           }
         ]
+      }
+    },
+    "/api/health": {
+      "get": {
+        "summary": "Service health, version, and scheduler status",
+        "tags": [
+          "System"
+        ],
+        "responses": {
+          "200": {
+            "description": "Health payload"
+          }
+        }
+      }
+    },
+    "/api/events": {
+      "get": {
+        "summary": "Server-Sent Events stream for live invalidation",
+        "tags": [
+          "System"
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream emitting lists.changed, checklist.changed, config.changed"
+          }
+        }
+      }
+    },
+    "/api/members/{name}/notify": {
+      "post": {
+        "summary": "Send a test notification to a single member",
+        "tags": [
+          "Members"
+        ],
+        "responses": {
+          "200": {
+            "description": "Send result"
+          },
+          "404": {
+            "description": "Member not found"
+          }
+        }
+      }
+    },
+    "/api/checklist/{member}/complete": {
+      "post": {
+        "summary": "Mark all of today's tasks complete for a member",
+        "tags": [
+          "Checklist"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated checklist"
+          },
+          "404": {
+            "description": "Member not found"
+          }
+        }
+      }
+    },
+    "/api/swap": {
+      "post": {
+        "summary": "Swap today's rooms between two members (auto-expires tomorrow)",
+        "tags": [
+          "Home"
+        ],
+        "responses": {
+          "200": {
+            "description": "Active swap"
+          },
+          "409": {
+            "description": "Full clean active or fewer than two assigned members"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Undo today's room swap",
+        "tags": [
+          "Home"
+        ],
+        "responses": {
+          "200": {
+            "description": "Swap cleared"
+          }
+        }
       }
     }
   },

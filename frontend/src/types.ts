@@ -27,6 +27,8 @@ export interface HomeData {
   done_map: Record<string, DoneProgress>
   full_clean: boolean
   full_clean_rooms: Record<string, string[]>
+  swapped?: boolean
+  today_assignments?: Record<string, string>
 }
 
 export interface MembersData {
@@ -37,6 +39,9 @@ export interface MembersData {
 export interface SettingsData {
   notify_times: string[]
   timezone: string
+  ntfy_base_url: string
+  dashboard_url: string
+  start_date: string
 }
 
 export interface ChecklistRoom {

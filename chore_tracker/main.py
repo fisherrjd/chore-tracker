@@ -2,23 +2,31 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import date
+from importlib.metadata import PackageNotFoundError, version as pkg_version
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
 import uvicorn
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from .checks import get_done, set_done
-from .config import AppConfig, FullClean, Member, Room, config_to_dict, load_config, save_config
+from .config import AppConfig, FullClean, Member, Room, RoomSwap, config_to_dict, load_config, save_config
+from .events import bus
 from .lists import ListItem, ShoppingList, load_lists, save_lists
 from . import photos
 from .logging_config import configure_logging
-from .notifier import notify_disabled, notify_today
+from .notifier import notify_disabled, notify_today, send_notification
 from .scheduler import get_day_index, get_full_clean, get_schedule, todays_rooms
+
+try:
+    APP_VERSION = pkg_version("chore-tracker")
+except PackageNotFoundError:
+    APP_VERSION = "0.0.0"
 
 BASE_DIR = Path(os.environ.get("CHORE_BASE", Path.cwd()))
 CONFIG_PATH = Path(os.environ.get("CHORE_CONFIG", BASE_DIR / "config.yaml"))
@@ -160,6 +168,36 @@ class SetListItemReq(BaseModel):
     item: str = Field(max_length=200)
     done: bool
 
+class RenameRoomReq(BaseModel):
+    name: str = Field(max_length=120)
+
+class RenameTaskReq(BaseModel):
+    task: str = Field(max_length=200)
+    new_task: str = Field(max_length=200)
+
+class RenameListItemReq(BaseModel):
+    item: str = Field(max_length=200)
+    new_item: str = Field(max_length=200)
+
+class ReorderReq(BaseModel):
+    order: list[str] = Field(max_length=500)
+
+class RestoreItemSpec(BaseModel):
+    name: str = Field(max_length=200)
+    done: bool = True
+
+class RestoreListItemsReq(BaseModel):
+    items: list[RestoreItemSpec] = Field(max_length=200)
+
+class SwapReq(BaseModel):
+    members: list[str] | None = Field(default=None, max_length=2)
+
+class UpdateSettingsReq(BaseModel):
+    timezone: str | None = Field(default=None, max_length=100)
+    ntfy_base_url: str | None = Field(default=None, max_length=300)
+    dashboard_url: str | None = Field(default=None, max_length=300)
+    start_date: str | None = Field(default=None, max_length=32)
+
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
@@ -207,7 +245,79 @@ def _list_json(sl: ShoppingList) -> dict:
     }
 
 
+def _reorder_by_name(items: list, order: list[str], key) -> list:
+    by_key = {key(x): x for x in items}
+    ordered = []
+    seen = set()
+    for name in order:
+        if name in by_key and name not in seen:
+            ordered.append(by_key[name])
+            seen.add(name)
+    for x in items:
+        k = key(x)
+        if k not in seen:
+            ordered.append(x)
+    return ordered
+
+
+def _settings_json(config: AppConfig) -> dict:
+    return {
+        "notify_times": config.notify_times,
+        "timezone": config.timezone,
+        "ntfy_base_url": config.ntfy_base_url,
+        "dashboard_url": config.dashboard_url,
+        "start_date": config.start_date.isoformat(),
+    }
+
+
+def _validate_http_url(url: str, *, allow_empty: bool) -> str:
+    cleaned = url.strip()
+    if not cleaned:
+        if allow_empty:
+            return ""
+        raise ValueError("URL cannot be empty")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("URL must start with http:// or https://")
+    return cleaned
+
+
 # ── JSON API ──────────────────────────────────────────────────────────────────
+
+@app.get("/api/health")
+async def api_health():
+    return {
+        "status": "ok",
+        "version": APP_VERSION,
+        "scheduler_running": scheduler.running,
+        "notify_disabled": notify_disabled(),
+    }
+
+
+@app.get("/api/events")
+async def api_events(request: Request):
+    queue = bus.subscribe()
+
+    async def stream():
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    yield f"event: {event}\ndata: {{}}\n\n"
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            bus.unsubscribe(queue)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
 
 @app.get("/api/home")
 async def api_home():
@@ -239,6 +349,8 @@ async def api_home():
         "done_map": done_map,
         "full_clean": config.full_clean_active,
         "full_clean_rooms": assignments if config.full_clean_active else {},
+        "swapped": config.swap_active,
+        "today_assignments": {m: (rs[0] if rs else "") for m, rs in assignments.items()},
     }
 
 
@@ -268,8 +380,51 @@ async def api_add_room(req: AddRoomReq):
             raise HTTPException(status_code=409, detail=f"Room '{name}' already exists")
         config.rooms.append(Room(name=name))
         save_config(config, CONFIG_PATH)
+    bus.publish("config.changed")
     log.info("room.added", extra={"room": name})
     return {"name": name, "tasks": []}
+
+
+@app.post("/api/rooms/reorder")
+async def api_reorder_rooms(req: ReorderReq):
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        config.rooms = _reorder_by_name(config.rooms, req.order, lambda r: r.name)
+        save_config(config, CONFIG_PATH)
+        out = [{"name": r.name, "tasks": r.tasks} for r in config.rooms]
+    bus.publish("config.changed")
+    log.info("rooms.reordered")
+    return out
+
+
+@app.patch("/api/rooms/{name}")
+async def api_rename_room(name: str, req: RenameRoomReq):
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        new_name = req.name.strip()
+        if not new_name:
+            raise HTTPException(status_code=409, detail="Room name is empty")
+        room = next((r for r in config.rooms if r.name == name), None)
+        if room is None:
+            raise HTTPException(status_code=404, detail=f"Room '{name}' not found")
+        if new_name != name and any(r.name == new_name for r in config.rooms):
+            raise HTTPException(status_code=409, detail=f"Room '{new_name}' already exists")
+        room.name = new_name
+        if config.full_clean is not None:
+            config.full_clean.assignments = {
+                m: [new_name if rn == name else rn for rn in rns]
+                for m, rns in config.full_clean.assignments.items()
+            }
+        if config.swap is not None:
+            config.swap.assignments = {
+                m: (new_name if rn == name else rn)
+                for m, rn in config.swap.assignments.items()
+            }
+        save_config(config, CONFIG_PATH)
+        out = {"name": room.name, "tasks": room.tasks}
+    bus.publish("config.changed")
+    log.info("room.renamed", extra={"old": name, "new": new_name})
+    return out
 
 
 @app.delete("/api/rooms/{name}")
@@ -280,6 +435,7 @@ async def api_delete_room(name: str):
             raise HTTPException(status_code=404, detail=f"Room '{name}' not found")
         config.rooms = [r for r in config.rooms if r.name != name]
         save_config(config, CONFIG_PATH)
+    bus.publish("config.changed")
     log.info("room.deleted", extra={"room": name})
     return {"detail": f"Removed room '{name}'"}
 
@@ -298,8 +454,46 @@ async def api_add_task(room_name: str, req: AddTaskReq):
             raise HTTPException(status_code=409, detail=f"Task '{task}' already exists in '{room_name}'")
         room.tasks.append(task)
         save_config(config, CONFIG_PATH)
+    bus.publish("config.changed")
     log.info("task.added", extra={"room": room_name, "task": task})
     return {"task": task}
+
+
+@app.patch("/api/rooms/{room_name}/tasks")
+async def api_rename_task(room_name: str, req: RenameTaskReq):
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        room = next((r for r in config.rooms if r.name == room_name), None)
+        if room is None:
+            raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
+        new_task = req.new_task.strip()
+        if not new_task:
+            raise HTTPException(status_code=409, detail="Task name is empty")
+        if req.task not in room.tasks:
+            raise HTTPException(status_code=404, detail=f"Task '{req.task}' not found in '{room_name}'")
+        if new_task != req.task and new_task in room.tasks:
+            raise HTTPException(status_code=409, detail=f"Task '{new_task}' already exists in '{room_name}'")
+        room.tasks = [new_task if t == req.task else t for t in room.tasks]
+        save_config(config, CONFIG_PATH)
+        out = {"name": room.name, "tasks": room.tasks}
+    bus.publish("config.changed")
+    log.info("task.renamed", extra={"room": room_name, "old": req.task, "new": new_task})
+    return out
+
+
+@app.post("/api/rooms/{room_name}/tasks/reorder")
+async def api_reorder_tasks(room_name: str, req: ReorderReq):
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        room = next((r for r in config.rooms if r.name == room_name), None)
+        if room is None:
+            raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
+        room.tasks = _reorder_by_name(room.tasks, req.order, lambda t: t)
+        save_config(config, CONFIG_PATH)
+        out = {"name": room.name, "tasks": room.tasks}
+    bus.publish("config.changed")
+    log.info("tasks.reordered", extra={"room": room_name})
+    return out
 
 
 # `:path` so tasks containing "/" (e.g. "Sweep / Vacuum") route properly.
@@ -312,6 +506,7 @@ async def api_delete_task(room_name: str, task: str):
             raise HTTPException(status_code=404, detail=f"Room '{room_name}' not found")
         room.tasks = [t for t in room.tasks if t != task]
         save_config(config, CONFIG_PATH)
+    bus.publish("config.changed")
     log.info("task.deleted", extra={"room": room_name, "task": task})
     return {"detail": f"Removed task '{task}' from '{room_name}'"}
 
@@ -338,8 +533,29 @@ async def api_add_member(req: AddMemberReq):
         save_config(config, CONFIG_PATH)
         added = config.members[-1]
         base_url = config.ntfy_base_url
+    bus.publish("config.changed")
     log.info("member.added", extra={"member": name})
     return _member_json(added, base_url)
+
+
+@app.post("/api/members/{name}/notify")
+async def api_notify_member(name: str):
+    config = load_config(CONFIG_PATH)
+    member = next((m for m in config.members if m.name == name), None)
+    if member is None:
+        raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
+    if notify_disabled():
+        log.info("notify.disabled", extra={"trigger": "test", "member": name})
+        return {"sent": False, "disabled": True}
+    ok = await send_notification(
+        member,
+        "Test notification",
+        ["Notifications are working!"],
+        config.ntfy_base_url,
+        config.dashboard_url,
+        title="Chore Tracker test",
+    )
+    return {"sent": ok, "disabled": False}
 
 
 @app.delete("/api/members/{name}")
@@ -350,6 +566,7 @@ async def api_delete_member(name: str):
             raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
         config.members = [m for m in config.members if m.name != name]
         save_config(config, CONFIG_PATH)
+    bus.publish("config.changed")
     log.info("member.deleted", extra={"member": name})
     return {"detail": f"Removed member '{name}'"}
 
@@ -357,7 +574,40 @@ async def api_delete_member(name: str):
 @app.get("/api/settings")
 async def api_settings():
     config = load_config(CONFIG_PATH)
-    return {"notify_times": config.notify_times, "timezone": config.timezone}
+    return _settings_json(config)
+
+
+@app.patch("/api/settings")
+async def api_update_settings(req: UpdateSettingsReq):
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        data = config_to_dict(config)
+        if req.timezone is not None:
+            data["timezone"] = req.timezone.strip()
+        if req.ntfy_base_url is not None:
+            try:
+                data["ntfy_base_url"] = _validate_http_url(req.ntfy_base_url, allow_empty=False)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        if req.dashboard_url is not None:
+            try:
+                data["dashboard_url"] = _validate_http_url(req.dashboard_url, allow_empty=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        if req.start_date is not None:
+            try:
+                data["start_date"] = date.fromisoformat(req.start_date.strip()).isoformat()
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid start_date — use YYYY-MM-DD")
+        try:
+            updated = AppConfig.model_validate(data)
+        except ValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc.errors()[0]["msg"]))
+        save_config(updated, CONFIG_PATH)
+        _reschedule(updated)
+    bus.publish("config.changed")
+    log.info("settings.updated")
+    return _settings_json(updated)
 
 
 @app.post("/api/settings/notify-times", status_code=201)
@@ -368,6 +618,7 @@ async def api_add_notify_time(req: AddNotifyTimeReq):
         updated = _save_notify_times(config, config.notify_times + [time])
     if updated is None:
         raise HTTPException(status_code=400, detail=f"Invalid time '{time}' — use HH:MM")
+    bus.publish("config.changed")
     log.info("notify_time.added", extra={"time": time})
     return {"notify_times": updated.notify_times}
 
@@ -378,6 +629,7 @@ async def api_delete_notify_time(time: str):
         config = load_config(CONFIG_PATH)
         remaining = [t for t in config.notify_times if t != time]
         updated = _save_notify_times(config, remaining)
+    bus.publish("config.changed")
     log.info("notify_time.deleted", extra={"time": time})
     return {"notify_times": updated.notify_times if updated else remaining}
 
@@ -427,7 +679,60 @@ async def api_checklist_post(member: str, req: UpdateChecklistReq):
             extra={"member": member, "room": name, "done": len(recorded)},
         )
     out = _checklist_json(config, idx, member)
+    bus.publish("checklist.changed")
     return {k: out[k] for k in ("member", "full_clean", "done", "rooms")}
+
+
+@app.post("/api/checklist/{member}/complete")
+async def api_checklist_complete(member: str):
+    config = load_config(CONFIG_PATH)
+    if not any(m.name == member for m in config.members):
+        raise HTTPException(status_code=404, detail=f"Unknown member '{member}'")
+    idx = get_day_index(config.start_date, config.today)
+    for room in _member_rooms(config, member):
+        set_done(idx, room.name, room.tasks)
+        log.info(
+            "checklist.completed",
+            extra={"member": member, "room": room.name, "done": len(room.tasks)},
+        )
+    out = _checklist_json(config, idx, member)
+    bus.publish("checklist.changed")
+    return {k: out[k] for k in ("member", "full_clean", "done", "rooms")}
+
+
+@app.post("/api/swap")
+async def api_swap_start(req: SwapReq | None = None):
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        if config.full_clean_active:
+            raise HTTPException(status_code=409, detail="Cannot swap rooms during a full house clean")
+        current = {m: rs[0] for m, rs in todays_rooms(config).items() if rs}
+        if len(current) < 2:
+            raise HTTPException(status_code=409, detail="Need at least two assigned members to swap")
+        pair = req.members if req and req.members else list(current.keys())[:2]
+        if len(pair) != 2 or pair[0] == pair[1]:
+            raise HTTPException(status_code=400, detail="Provide two distinct member names")
+        a, b = pair
+        if a not in current or b not in current:
+            raise HTTPException(status_code=404, detail="Unknown member for swap")
+        swapped = dict(current)
+        swapped[a], swapped[b] = current[b], current[a]
+        config.swap = RoomSwap(date=config.today, assignments=swapped)
+        save_config(config, CONFIG_PATH)
+    bus.publish("config.changed")
+    log.info("swap.started", extra={"a": a, "b": b})
+    return {"active": True, "assignments": swapped}
+
+
+@app.delete("/api/swap")
+async def api_swap_stop():
+    async with _config_lock:
+        config = load_config(CONFIG_PATH)
+        config.swap = None
+        save_config(config, CONFIG_PATH)
+    bus.publish("config.changed")
+    log.info("swap.stopped")
+    return {"active": False}
 
 
 @app.post("/api/full-clean")
@@ -444,6 +749,7 @@ async def api_full_clean_start():
             assignments=get_full_clean(idx, config.rooms, [m.name for m in config.members]),
         )
         save_config(config, CONFIG_PATH)
+    bus.publish("config.changed")
     log.info("full_clean.started", extra={"date": str(config.today)})
     results = await notify_today(config, trigger="full_clean")
     return {
@@ -460,6 +766,7 @@ async def api_full_clean_stop():
         config = load_config(CONFIG_PATH)
         config.full_clean = None
         save_config(config, CONFIG_PATH)
+    bus.publish("config.changed")
     log.info("full_clean.stopped")
     return {"active": False}
 
@@ -483,6 +790,7 @@ async def api_add_list(req: AddListReq):
         store.lists.append(ShoppingList(name=name))
         save_lists(store, LISTS_PATH)
         created = store.lists[-1]
+    bus.publish("lists.changed")
     log.info("list.added", extra={"list": name})
     return _list_json(created)
 
@@ -499,6 +807,7 @@ async def api_delete_list(list_name: str):
         save_lists(store, LISTS_PATH)
     for name in gone:
         photos.remove(PHOTOS_DIR, name)
+    bus.publish("lists.changed")
     log.info("list.deleted", extra={"list": list_name})
     return {"detail": f"Removed list '{list_name}'"}
 
@@ -523,6 +832,7 @@ async def api_add_list_item(list_name: str, req: AddListItemReq):
             slist.items.append(ListItem(name=item))
         save_lists(store, LISTS_PATH)
         out = _list_json(slist)
+    bus.publish("lists.changed")
     log.info("list_item.added", extra={"list": list_name, "item": item})
     return out
 
@@ -538,9 +848,51 @@ async def api_set_list_item(list_name: str, req: SetListItemReq):
         if entry is None:
             raise HTTPException(status_code=404, detail=f"'{req.item}' is not on {list_name}")
         entry.done = req.done
+        if req.done:
+            slist.remember_staple(entry.name)
         save_lists(store, LISTS_PATH)
         out = _list_json(slist)
+    bus.publish("lists.changed")
     log.info("list_item.toggled", extra={"list": list_name, "item": req.item, "done": req.done})
+    return out
+
+
+@app.patch("/api/lists/{list_name}/items")
+async def api_rename_list_item(list_name: str, req: RenameListItemReq):
+    """Rename a list item in place, preserving its bought flag and photo."""
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        if slist is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        new_item = req.new_item.strip()
+        if not new_item:
+            raise HTTPException(status_code=409, detail="Item name is empty")
+        entry = slist.find(req.item)
+        if entry is None:
+            raise HTTPException(status_code=404, detail=f"'{req.item}' is not on {list_name}")
+        if new_item != req.item and slist.find(new_item) is not None:
+            raise HTTPException(status_code=409, detail=f"'{new_item}' is already on {list_name}")
+        entry.name = new_item
+        save_lists(store, LISTS_PATH)
+        out = _list_json(slist)
+    bus.publish("lists.changed")
+    log.info("list_item.renamed", extra={"list": list_name, "old": req.item, "new": new_item})
+    return out
+
+
+@app.post("/api/lists/{list_name}/items/reorder")
+async def api_reorder_list_items(list_name: str, req: ReorderReq):
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        if slist is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        slist.items = _reorder_by_name(slist.items, req.order, lambda i: i.name)
+        save_lists(store, LISTS_PATH)
+        out = _list_json(slist)
+    bus.publish("lists.changed")
+    log.info("list_items.reordered", extra={"list": list_name})
     return out
 
 
@@ -558,6 +910,7 @@ async def api_delete_list_item(list_name: str, item: str):
         out = _list_json(slist)
     for name in gone:
         photos.remove(PHOTOS_DIR, name)
+    bus.publish("lists.changed")
     log.info("list_item.deleted", extra={"list": list_name, "item": item})
     return out
 
@@ -569,14 +922,69 @@ async def api_clear_bought(list_name: str):
         slist = store.find(list_name)
         if slist is None:
             raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
-        removed = slist.bought
-        gone = [i.image for i in slist.items if i.done and i.image]
+        cleared = [i for i in slist.items if i.done]
+        removed = len(cleared)
+        gone = [i.image for i in cleared if i.image]
+        for i in cleared:
+            slist.remember_staple(i.name)
         slist.items = [i for i in slist.items if not i.done]
         save_lists(store, LISTS_PATH)
-        out = {**_list_json(slist), "removed": removed}
+        out = {
+            **_list_json(slist),
+            "removed": removed,
+            "cleared": [{"name": i.name, "done": True} for i in cleared],
+            "staples": slist.staples,
+        }
     for name in gone:
         photos.remove(PHOTOS_DIR, name)
+    bus.publish("lists.changed")
     log.info("list.cleared", extra={"list": list_name, "removed": removed})
+    return out
+
+
+@app.post("/api/lists/{list_name}/restore")
+async def api_restore_list_items(list_name: str, req: RestoreListItemsReq):
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        if slist is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        for spec in req.items:
+            name = spec.name.strip()
+            if not name:
+                continue
+            existing = slist.find(name)
+            if existing is None:
+                slist.items.append(ListItem(name=name, done=spec.done))
+            else:
+                existing.done = spec.done
+        save_lists(store, LISTS_PATH)
+        out = _list_json(slist)
+    bus.publish("lists.changed")
+    log.info("list.restored", extra={"list": list_name, "count": len(req.items)})
+    return out
+
+
+@app.get("/api/lists/{list_name}/staples")
+async def api_list_staples(list_name: str):
+    store = load_lists(LISTS_PATH)
+    slist = store.find(list_name)
+    if slist is None:
+        raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+    return {"staples": slist.staples}
+
+
+@app.delete("/api/lists/{list_name}/staples/{item:path}")
+async def api_delete_staple(list_name: str, item: str):
+    async with _lists_lock:
+        store = load_lists(LISTS_PATH)
+        slist = store.find(list_name)
+        if slist is None:
+            raise HTTPException(status_code=404, detail=f"List '{list_name}' not found")
+        slist.staples = [s for s in slist.staples if s != item]
+        save_lists(store, LISTS_PATH)
+        out = {"staples": slist.staples}
+    bus.publish("lists.changed")
     return out
 
 
@@ -608,6 +1016,7 @@ async def api_set_list_photo(list_name: str, item: str = Form(...), file: Upload
         save_lists(store, LISTS_PATH)
         out = _list_json(slist)
     photos.remove(PHOTOS_DIR, old)
+    bus.publish("lists.changed")
     log.info("list_item.photo_set", extra={"list": list_name, "item": item})
     return out
 
@@ -627,6 +1036,7 @@ async def api_remove_list_photo(list_name: str, item: str):
         save_lists(store, LISTS_PATH)
         out = _list_json(slist)
     photos.remove(PHOTOS_DIR, old)
+    bus.publish("lists.changed")
     log.info("list_item.photo_removed", extra={"list": list_name, "item": item})
     return out
 

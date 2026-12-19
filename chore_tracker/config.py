@@ -38,6 +38,18 @@ class FullClean(BaseModel):
         return v
 
 
+class RoomSwap(BaseModel):
+    date: date
+    assignments: dict[str, str]
+
+    @field_validator("date", mode="before")
+    @classmethod
+    def parse_date(cls, v):
+        if isinstance(v, str):
+            return date.fromisoformat(v)
+        return v
+
+
 class AppConfig(BaseModel):
     start_date: date
     timezone: str = "America/Denver"
@@ -47,6 +59,7 @@ class AppConfig(BaseModel):
     members: list[Member] = []
     rooms: list[Room] = []
     full_clean: FullClean | None = None
+    swap: RoomSwap | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -109,6 +122,10 @@ class AppConfig(BaseModel):
         return self.full_clean is not None and self.full_clean.date == self.today
 
     @property
+    def swap_active(self) -> bool:
+        return self.swap is not None and self.swap.date == self.today
+
+    @property
     def tzinfo(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)
 
@@ -146,6 +163,11 @@ def config_to_dict(config: AppConfig) -> dict:
         data["full_clean"] = {
             "date": config.full_clean.date.isoformat(),
             "assignments": config.full_clean.assignments,
+        }
+    if config.swap is not None:
+        data["swap"] = {
+            "date": config.swap.date.isoformat(),
+            "assignments": config.swap.assignments,
         }
     return data
 
