@@ -109,4 +109,46 @@ def test_save_is_atomic_no_tmp_left_behind(tmp_path: Path):
     path = tmp_path / "config.yaml"
     save_config(AppConfig(start_date=date(2026, 1, 1)), path)
     assert path.exists()
-    assert not (tmp_path / "config.yaml.tmp").exists()
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_load_empty_file_returns_default(tmp_path: Path):
+    path = tmp_path / "config.yaml"
+    path.write_text("")
+    cfg = load_config(path)
+    assert cfg.start_date == date.today()
+    assert cfg.members == []
+
+
+def test_invalid_timezone_rejected():
+    import pytest
+    with pytest.raises(ValueError, match="Unknown timezone"):
+        AppConfig(start_date=date(2026, 1, 1), timezone="Mars/Olympus_Mons")
+
+
+def test_sexagesimal_int_notify_time_normalized():
+    import pytest
+    cfg = AppConfig(start_date=date(2026, 1, 1), notify_times=[600, 450, "08:00"])
+    assert cfg.notify_times == ["07:30", "08:00", "10:00"]
+    with pytest.raises(ValueError):
+        AppConfig(start_date=date(2026, 1, 1), notify_times=[True])
+
+
+def test_duplicate_members_case_insensitive_rejected():
+    import pytest
+    with pytest.raises(ValueError, match="Duplicate member"):
+        AppConfig(
+            start_date=date(2026, 1, 1),
+            members=[Member(name="Alice"), Member(name="alice")],
+        )
+
+
+def test_member_topic_sanitizes_special_chars():
+    assert Member(name="Mary Jane").topic == "mary-jane"
+    assert Member(name="../admin").topic == "admin"
+
+
+def test_repo_config_yaml_notify_times_are_quoted_strings():
+    repo_cfg = Path(__file__).resolve().parent.parent / "config.yaml"
+    raw = yaml.safe_load(repo_cfg.read_text())
+    assert all(isinstance(t, str) for t in raw["notify_times"])

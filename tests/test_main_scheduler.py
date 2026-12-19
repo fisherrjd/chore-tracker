@@ -26,6 +26,8 @@ def test_reschedule_registers_job_in_configured_timezone():
     job = jobs[0]
     assert iscoroutinefunction(job.func)
     assert "America/Denver" in str(job.trigger.timezone)
+    assert job.misfire_grace_time == 300
+    assert job.coalesce is True
 
 
 def test_reschedule_registers_one_job_per_time():

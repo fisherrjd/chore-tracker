@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
-chore-tracker = "chore_tracker.main:app"
+chore-tracker = "chore_tracker.main:cli"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

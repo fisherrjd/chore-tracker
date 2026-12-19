@@ -6,6 +6,8 @@ points) so day-to-day shopping churn never rewrites ``config.yaml``. Unlike the
 daily checklist this state persists across restarts: an item stays on its list
 until someone removes it or clears the bought ones.
 """
+import os
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -60,6 +62,15 @@ def save_lists(store: ShoppingLists, path: Path) -> None:
         for item in sl["items"]:
             if item["image"] is None:
                 del item["image"]  # keep lists.yaml free of empty photo keys
-    tmp = path.with_suffix(".yaml.tmp")
-    tmp.write_text(yaml.dump(data, default_flow_style=False, sort_keys=False))
-    tmp.replace(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = yaml.dump(data, default_flow_style=False, sort_keys=False)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise

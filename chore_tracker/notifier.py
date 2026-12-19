@@ -25,7 +25,7 @@ async def send_notification(
     title: str | None = None,
     body: str | None = None,
 ) -> bool:
-    url = f"{ntfy_base_url.rstrip('/')}/{member.topic}"
+    url = f"{ntfy_base_url.rstrip('/')}/{quote(member.topic, safe='')}"
     task_list = body or ("\n".join(f"• {t}" for t in tasks) if tasks else "(no tasks defined)")
     headers = {
         "Title": title or f"Today: {room}",
@@ -34,7 +34,7 @@ async def send_notification(
     }
     if dashboard_url:
         # Tapping the notification opens this member's checklist directly.
-        headers["Click"] = f"{dashboard_url.rstrip('/')}/checklist/{quote(member.name)}"
+        headers["Click"] = f"{dashboard_url.rstrip('/')}/checklist/{quote(member.name, safe='')}"
     try:
         async with httpx2.AsyncClient(timeout=10) as client:
             resp = await client.post(url, content=f"{task_list}", headers=headers)

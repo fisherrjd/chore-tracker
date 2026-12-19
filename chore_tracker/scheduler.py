@@ -1,3 +1,4 @@
+import math
 from datetime import date, timedelta
 from .config import AppConfig, Room
 
@@ -21,15 +22,28 @@ def get_assignment(day_index: int, rooms: list[str], people: list[str]) -> dict[
 
     half_cycle = n_rooms // n_people
     if half_cycle == 0:
-        # More people than rooms — wrap room list
-        return {person: rooms[i % n_rooms] for i, person in enumerate(people)}
+        # More people than rooms — wrap and advance by day so rooms rotate fairly
+        return {person: rooms[(day_index + i) % n_rooms] for i, person in enumerate(people)}
 
-    day_in_cycle = day_index % n_rooms
-    section = day_in_cycle // half_cycle   # rotation phase (0..n_people-1)
-    group = day_in_cycle % half_cycle      # room group within the phase
+    if n_rooms % n_people == 0:
+        day_in_cycle = day_index % n_rooms
+        section = day_in_cycle // half_cycle   # rotation phase (0..n_people-1)
+        group = day_in_cycle % half_cycle      # room group within the phase
+        return {
+            person: rooms[group * n_people + (p + section) % n_people]
+            for p, person in enumerate(people)
+        }
 
+    # Generalized round-robin for non-divisible (n_rooms, n_people):
+    # Advance the n_people-wide window by n_people each day so every room is
+    # visited without dropping tail rooms or repeating days back-to-back.
+    # Shift member offsets once per window lap (n_rooms // gcd days) so every
+    # person cleans every room equally even when gcd(n_rooms, n_people) > 1.
+    cycle_rooms = n_rooms // math.gcd(n_rooms, n_people)
+    base = day_index * n_people
+    section = (day_index // cycle_rooms) % n_people
     return {
-        person: rooms[group * n_people + (p + section) % n_people]
+        person: rooms[(base + (p + section) % n_people) % n_rooms]
         for p, person in enumerate(people)
     }
 

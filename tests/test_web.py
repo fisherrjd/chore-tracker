@@ -95,6 +95,53 @@ def test_api_delete_task(client):
     assert "Dishes" not in rooms["Kitchen"].tasks
 
 
+def test_api_delete_task_with_slash(client):
+    client.post("/api/rooms/Kitchen/tasks", json={"task": "Sweep / Vacuum"})
+    r = client.delete("/api/rooms/Kitchen/tasks/Sweep / Vacuum")
+    assert r.status_code == 200
+    rooms = {r.name: r for r in load_config(config_path()).rooms}
+    assert "Sweep / Vacuum" not in rooms["Kitchen"].tasks
+
+
+def test_api_add_member_case_insensitive_duplicate_returns_409(client):
+    r = client.post("/api/members", json={"name": "alice"})
+    assert r.status_code == 409
+
+
+def test_request_max_length_rejected(client):
+    assert client.post("/api/rooms", json={"name": "x" * 121}).status_code == 422
+    assert client.post("/api/rooms/Kitchen/tasks", json={"task": "x" * 201}).status_code == 422
+    assert client.post("/api/members", json={"name": "x" * 81}).status_code == 422
+    assert client.post("/api/lists", json={"name": "x" * 121}).status_code == 422
+    assert client.post("/api/lists/Groceries/items", json={"item": "x" * 201}).status_code == 422
+
+
+def test_csrf_blocks_cross_origin_mutations(client):
+    assert client.post("/api/rooms", json={"name": "Evil"}, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.post("/api/rooms", json={"name": "Null"}, headers={"Origin": "null"}).status_code == 403
+    assert client.post("/api/rooms", json={"name": "Ref"}, headers={"Referer": "https://evil.example/x"}).status_code == 403
+    assert client.post("/api/rooms", json={"name": "Sec"}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    # Same-origin succeeds
+    ok = client.post(
+        "/api/rooms",
+        json={"name": "Same"},
+        headers={"Origin": "http://testserver"},
+    )
+    assert ok.status_code == 201
+    # Matches X-Forwarded-Host behind reverse proxy
+    ok2 = client.post(
+        "/api/rooms",
+        json={"name": "Proxied"},
+        headers={"Origin": "https://chores.jade.rip", "X-Forwarded-Host": "chores.jade.rip"},
+    )
+    assert ok2.status_code == 201
+
+
+def test_cli_entrypoint_is_callable():
+    from chore_tracker.main import cli
+    assert callable(cli)
+
+
 # ── /api/members ──────────────────────────────────────────────────────────────
 
 def test_api_members_list(client):

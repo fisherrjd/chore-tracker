@@ -20,7 +20,16 @@ _RESERVED = set(logging.makeLogRecord({}).__dict__) | {"message", "asctime", "ta
 
 def _render(value: object) -> str:
     text = str(value)
-    return f'"{text}"' if (" " in text or "=" in text) else text
+    if text == "" or any(ch in text for ch in (" ", "=", '"', "\\", "\n", "\r", "\t")):
+        escaped = (
+            text.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        )
+        return f'"{escaped}"'
+    return text
 
 
 class LogfmtFormatter(logging.Formatter):
