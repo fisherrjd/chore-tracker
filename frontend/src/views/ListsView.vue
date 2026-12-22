@@ -4,6 +4,13 @@ import { Button } from '@fisherrjd/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@fisherrjd/ui/card'
 import { Checkbox } from '@fisherrjd/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@fisherrjd/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@fisherrjd/ui/dropdown-menu'
 import { Input } from '@fisherrjd/ui/input'
 import { PageHeader } from '@fisherrjd/ui/layout'
 import { Separator } from '@fisherrjd/ui/separator'
@@ -17,12 +24,13 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  EllipsisVerticalIcon,
   HistoryIcon,
   PencilIcon,
   PlusIcon,
   XIcon,
 } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, type VNode } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
 import { useLiveReload } from '@/lib/events'
@@ -301,6 +309,11 @@ async function setItem(list: string, item: string, done: boolean) {
   }
 }
 
+// `autofocus` only works on page load, not on inputs added later
+function focusInput(vnode: VNode) {
+  ;(vnode.el as HTMLInputElement | null)?.focus()
+}
+
 function startRenameItem(list: string, item: string) {
   editingItem.value = { list, item }
   editingItemDraft.value = item
@@ -472,7 +485,7 @@ onMounted(() => {
     </Card>
 
     <form class="flex gap-2" @submit.prevent="addList">
-      <Input v-model="newList" placeholder="List name (e.g. Costco, Kroger, Target)" class="max-w-xs" />
+      <Input v-model="newList" placeholder="List name (e.g. Costco)" class="max-w-xs" />
       <Button type="submit" :disabled="adding || !newList.trim()">
         <PlusIcon />
         Add list
@@ -504,8 +517,8 @@ onMounted(() => {
       >
         <CardHeader class="bg-swatch px-5 py-3 text-swatch-foreground">
           <div class="flex items-center justify-between gap-2">
-            <CardTitle class="flex items-center gap-2 text-lg">
-              {{ list.name }}
+            <CardTitle class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-lg">
+              <span class="min-w-0 wrap-anywhere">{{ list.name }}</span>
               <Badge v-if="list.items.length" variant="outline" class="border-current bg-background/25 text-swatch-foreground">
                 {{ list.remaining ? `${list.remaining} to buy` : 'all bought' }}
               </Badge>
@@ -521,7 +534,7 @@ onMounted(() => {
             </ConfirmDialog>
           </div>
         </CardHeader>
-        <CardContent class="space-y-3 px-5 py-4">
+        <CardContent class="@container space-y-3 px-5 py-4">
           <div v-if="unboughtItems(list).length" class="space-y-1">
             <div
               v-for="(item, j) in unboughtItems(list)"
@@ -530,7 +543,7 @@ onMounted(() => {
             >
               <template v-if="editingItem?.list === list.name && editingItem?.item === item.name">
                 <form class="flex flex-1 items-center gap-1" @submit.prevent="saveRenameItem(list.name, item.name)">
-                  <Input v-model="editingItemDraft" class="h-8 text-sm" autofocus />
+                  <Input v-model="editingItemDraft" class="h-8 text-sm" autofocus @vue:mounted="focusInput" />
                   <Button type="submit" size="icon-xs" variant="secondary" aria-label="Save item">
                     <CheckIcon class="size-3.5" />
                   </Button>
@@ -547,13 +560,13 @@ onMounted(() => {
                 />
                 <label
                   :for="`${idPrefix}-${i}-todo-${j}`"
-                  class="min-w-0 flex-1 cursor-pointer truncate text-sm"
+                  class="min-w-0 flex-1 cursor-pointer py-1 text-sm wrap-anywhere"
                 >
                   {{ item.name }}
                 </label>
                 <button
                   type="button"
-                  class="flex size-8 items-center justify-center rounded-md text-muted-foreground/60 hover:text-foreground disabled:opacity-30"
+                  class="hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 hover:text-foreground disabled:opacity-30 @sm:flex"
                   :aria-label="`Move ${item.name} up`"
                   :disabled="j === 0"
                   @click="moveItem(list, unboughtItems(list), j, -1)"
@@ -562,7 +575,7 @@ onMounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="flex size-8 items-center justify-center rounded-md text-muted-foreground/60 hover:text-foreground disabled:opacity-30"
+                  class="hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 hover:text-foreground disabled:opacity-30 @sm:flex"
                   :aria-label="`Move ${item.name} down`"
                   :disabled="j === unboughtItems(list).length - 1"
                   @click="moveItem(list, unboughtItems(list), j, 1)"
@@ -571,7 +584,7 @@ onMounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="flex size-8 items-center justify-center rounded-md text-muted-foreground/60 hover:text-foreground"
+                  class="hidden size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 hover:text-foreground @sm:flex"
                   :aria-label="`Rename ${item.name}`"
                   @click="startRenameItem(list.name, item.name)"
                 >
@@ -590,7 +603,7 @@ onMounted(() => {
                 <button
                   v-else
                   type="button"
-                  class="flex size-10 shrink-0 items-center justify-center rounded-md border border-dashed text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                  class="hidden size-10 shrink-0 items-center justify-center rounded-md border border-dashed text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50 @sm:flex"
                   :aria-label="`Add photo to ${item.name}`"
                   :disabled="uploadingPhotoFor[photoKey(list.name, item.name)]"
                   @click="pickPhoto(list.name, item.name, false)"
@@ -599,12 +612,60 @@ onMounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-destructive"
+                  class="hidden min-h-10 min-w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-destructive @sm:flex"
                   :aria-label="`Remove ${item.name}`"
                   @click="deleteItem(list.name, item.name)"
                 >
                   <XIcon class="size-4" />
                 </button>
+                <!-- narrow cards: the same actions behind one button, so the name gets the room -->
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <button
+                      type="button"
+                      class="-mr-2 flex size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground @sm:hidden"
+                      :aria-label="`Actions for ${item.name}`"
+                    >
+                      <EllipsisVerticalIcon class="size-4" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem class="min-h-10" @select="startRenameItem(list.name, item.name)">
+                      <PencilIcon />
+                      Rename
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      v-if="!item.image_url"
+                      class="min-h-10"
+                      :disabled="uploadingPhotoFor[photoKey(list.name, item.name)]"
+                      @select="pickPhoto(list.name, item.name, false)"
+                    >
+                      <CameraIcon />
+                      Add photo
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="min-h-10"
+                      :disabled="j === 0"
+                      @select="moveItem(list, unboughtItems(list), j, -1)"
+                    >
+                      <ArrowUpIcon />
+                      Move up
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="min-h-10"
+                      :disabled="j === unboughtItems(list).length - 1"
+                      @select="moveItem(list, unboughtItems(list), j, 1)"
+                    >
+                      <ArrowDownIcon />
+                      Move down
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem class="min-h-10" variant="destructive" @select="deleteItem(list.name, item.name)">
+                      <XIcon />
+                      Remove
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </template>
             </div>
           </div>
@@ -638,7 +699,7 @@ onMounted(() => {
                 />
                 <label
                   :for="`${idPrefix}-${i}-done-${j}`"
-                  class="min-w-0 flex-1 cursor-pointer truncate text-sm text-muted-foreground line-through"
+                  class="min-w-0 flex-1 cursor-pointer py-1 text-sm wrap-anywhere text-muted-foreground line-through"
                 >
                   {{ item.name }}
                 </label>
@@ -714,18 +775,18 @@ onMounted(() => {
                 v-for="staple in availableStaples(list)"
                 :key="staple"
                 variant="secondary"
-                class="gap-1 pr-1"
+                class="max-w-full gap-1 pr-1 whitespace-normal"
               >
                 <button
                   type="button"
-                  class="hover:text-primary"
+                  class="min-w-0 text-left wrap-anywhere hover:text-primary"
                   @click="addItem(list.name, staple)"
                 >
                   + {{ staple }}
                 </button>
                 <button
                   type="button"
-                  class="rounded-full p-0.5 text-muted-foreground hover:text-destructive"
+                  class="shrink-0 rounded-full p-0.5 text-muted-foreground hover:text-destructive"
                   :aria-label="`Forget staple ${staple}`"
                   @click="deleteStaple(list.name, staple)"
                 >
