@@ -40,7 +40,8 @@ Docker image and deploy steps are in [OPS.md](../OPS.md).
   normal rotation. It expires by itself the next day.
 - **Lists (`/lists`)**: shopping lists such as "Groceries". Add items, mark them
   bought, clear bought items, and attach, replace or remove one photo per item
-  (JPEG, PNG, WebP or GIF, up to 10 MB).
+  (JPEG, PNG, WebP or GIF, up to 10 MB). Items can also be renamed, moved up or
+  down, and removed; on phones these actions are in the ⋮ menu next to the item.
 - **Rooms (`/rooms`)**: add and remove rooms and their tasks.
 - **Members (`/members`)**: add and remove members. Each member has an ntfy
   topic (their lower-cased name) under the configured ntfy server.

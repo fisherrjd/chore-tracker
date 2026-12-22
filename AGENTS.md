@@ -154,6 +154,7 @@ Notifications fire from an in-process `AsyncIOScheduler`. Works **only at replic
 - **Photo routes:** `GET /api/photos/{name:path}` must stay `:path` so traversal attempts 404 here instead of falling to the SPA catch-all. Validate order on upload: list, item, size, type.
 - **Frontend multipart:** `lib/api.ts` must not set a JSON Content-Type for `FormData`. A non-JSON 413 (ingress) becomes "Photo is too big for the server".
 - **Buttons in forms:** every non-submit button in `ListsView.vue` needs `type="button"`; the viewer dialog renders outside any `<form>`.
+- **List item rows:** long names wrap, never truncate. In narrow cards (container query `@sm` on the card, not the viewport) the row actions live in a ⋮ dropdown; wide cards show them inline. Add a new row action to both.
 - **Acceptance tests:** `cd frontend && bun run test:acceptance` (Playwright from Nix, linked into `node_modules` by `scripts/acceptance.sh`; not a dep, tests live in `frontend/tests/acceptance/`).
 
 - **Path resolution:** `CHORE_BASE` and `CHORE_CONFIG` are read at *import time* in `main.py`. Tests set both in `tests/conftest.py` before importing the app.
